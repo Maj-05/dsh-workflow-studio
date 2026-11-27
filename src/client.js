@@ -23,59 +23,35 @@ window.__ModuleLoader__.load({
       btn: 'var(--dsw-alias-button-primary-fill)',
     }
 
-    /* ---------- 内联编译器 ---------- */
-    function compile(dag, defaultName) {
-      const errors = []
-      const nodes = Array.isArray(dag.nodes) ? dag.nodes : []
-      const edges = Array.isArray(dag.edges) ? dag.edges : []
-      const byId = new Map(nodes.map(n => [n.id, n]))
-      const out = new Map(nodes.map(n => [n.id, []]))
-      const indeg = new Map(nodes.map(n => [n.id, 0]))
-      for (const e of edges) {
-        if (!byId.has(e.from) || !byId.has(e.to)) { errors.push('连线引用了不存在的节点'); continue }
-        out.get(e.from).push(e.to); indeg.set(e.to, indeg.get(e.to) + 1)
-      }
-      const deg = new Map(indeg)
-      const q = nodes.filter(n => deg.get(n.id) === 0).map(n => n.id)
-      const order = []
-      while (q.length) { const id = q.shift(); order.push(id); for (const to of out.get(id)) { deg.set(to, deg.get(to) - 1); if (deg.get(to) === 0) q.push(to) } }
-      if (order.length !== nodes.length) errors.push('存在循环连线，工作流不支持循环依赖')
-      const js = s => JSON.stringify(String(s == null ? '' : s))
-      const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/\*\//g, '')}`]
-      if (errors.length) return { ok: false, errors, script: '', meta: null }
-      for (const id of order) {
-        const n = byId.get(id), children = out.get(id)
-        switch (n.type) {
-          case 'agent': lines.push(`const r_${id} = await agent(${js(n.prompt || '')}${n.schema ? `, { schema: ${JSON.stringify(n.schema)} }` : ''});`); break
-          case 'phase': lines.push(`phase(${js(n.label || id)});`); break
-          case 'log': lines.push(`log(${js(n.label || id)});`); break
-          case 'return': lines.push(`return ${n.value ? JSON.stringify(n.value) : 'null'};`); break
-          case 'parallel': case 'pipeline': {
-            const hook = n.type
-            const fns = children.filter(c => byId.get(c) && byId.get(c).type === 'agent').map(c => `  () => agent(${js(byId.get(c).prompt || '')})`)
-            lines.push(`await ${hook}([`, ...fns.map((f, i) => f + (i < fns.length - 1 ? ',' : '')), ']);')
-            break
-          }
-        }
-      }
-      if (!order.some(id => byId.get(id).type === 'return')) lines.push('return null;')
-      const script = lines.join('\n')
-      try { const AF = Object.getPrototypeOf(async function () {}).constructor; new AF('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', script) }
-      catch (e) { errors.push('脚本语法错误: ' + e.message); return { ok: false, errors, script, meta: null } }
-      return {
-        ok: true, errors: [], script,
-        meta: { name: String(dag.name || defaultName || '未命名工作流'), description: '由 Workflow Studio 可视化编排生成' },
-      }
-    }
-
+    /* ---------- 内联编译器（与 src/compiler.js 同源） ---------- 
+    function compile(dag, defaultName) {       const errors = []       if (!dag || typeof dag !== 'object') return { ok: false, errors: ['DAG 必须是对象'], script: '', meta: null }       const nodes = Array.isArray(dag.nodes) ? dag.nodes : []       const edges = Array.isArray(dag.edges) ? dag.edges : []       const byId = new Map()       for (const n of nodes) {         if (!n.id) errors.push('存在缺少 id 的节点')         if (!VALID.has(n.type)) errors.push(`节点 ${n.id} 类型 ${n.type} 不支持`)         if (byId.has(n.id)) errors.push(`节点 id 重复: ${n.id}`)         byId.set(n.id, n)       }       const out = new Map(nodes.map(n => [n.id, []]))       const indeg = new Map(nodes.map(n => [n.id, 0]))       for (const e of edges) {         if (!byId.has(e.from) || !byId.has(e.to)) { errors.push(`连线引用不存在节点: ${e.from} -> ${e.to}`); continue }         out.get(e.from).push(e.to)         indeg.set(e.to, indeg.get(e.to) + 1)       }       // 环检测       const deg = new Map(indeg)       const q = nodes.filter(n => deg.get(n.id) === 0).map(n => n.id)       const topo = []       while (q.length) {         const id = q.shift(); topo.push(id)         for (const to of out.get(id)) { deg.set(to, deg.get(to) - 1); if (deg.get(to) === 0) q.push(to) }       }       if (topo.length !== nodes.length) errors.push('存在循环连线，workflow 不支持循环依赖')       if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }            const js = s => JSON.stringify(String(s == null ? '' : s))       const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/\*\//g, '')}`]       const visited = new Set()       let hasReturn = false            function emit(id, depth) {         if (visited.has(id)) return         visited.add(id)         const n = byId.get(id)         const pad = '  '.repeat(depth)         const children = out.get(id).filter(c => !visited.has(c))         const v = name => `v_${String(id).replace(/[^A-Za-z0-9_]/g, '_')}`              switch (n.type) {           case 'agent':             lines.push(`${pad}var ${v(id)} = await agent(${js(n.prompt || '')}${n.schema ? `, { schema: ${JSON.stringify(n.schema)} }` : ''});`)             children.forEach(c => emit(c, depth))             break           case 'phase':             lines.push(`${pad}phase(${js(n.label || id)});`)             children.forEach(c => emit(c, depth))             break           case 'log':             lines.push(`${pad}log(${js(n.label || id)});`)             children.forEach(c => emit(c, depth))             break           case 'return':             lines.push(`${pad}return ${n.value ? JSON.stringify(n.value) : 'null'};`)             hasReturn = true             break           case 'js':             lines.push(`${pad}${String(n.code || '').trim()}`)             children.forEach(c => emit(c, depth))             break           case 'shell': {             const cmd = String(n.command || '').replace(/\s+/g, ' ').trim()             lines.push(`${pad}// Shell 节点：原生 workflow 无直接 shell hook，交由子 agent 使用 bash 工具执行`)             lines.push(`${pad}var ${v(id)} = await agent(${js('请使用 bash 工具执行以下命令，并报告结果：\n' + cmd)});`)             children.forEach(c => emit(c, depth))             break           }           case 'condition': {             const expr = String(n.expr || '').trim()             if (!expr) { errors.push(`条件节点 ${id} 缺少表达式`); break }             lines.push(`${pad}if (${expr}) {`)             children.forEach(c => emit(c, depth + 1))             lines.push(`${pad}}`)             break           }           case 'parallel': case 'pipeline': {             const agentKids = children.filter(c => byId.get(c).type === 'agent')             const fns = agentKids.map(c => `  () => agent(${js(byId.get(c).prompt || '')})`)             lines.push(`${pad}var ${v(id)} = await ${n.type}([`)             fns.forEach((f, i) => lines.push(pad + f + (i < fns.length - 1 ? ',' : '')))             lines.push(`${pad}]);`)             children.filter(c => byId.get(c).type !== 'agent').forEach(c => emit(c, depth))             break           }         }       }            const roots = nodes.filter(n => indeg.get(n.id) === 0).map(n => n.id)       for (const root of roots) emit(root, 0)       // 兜底：某些图结构下可能有未被 roots 触达的节点       for (const n of nodes) if (!visited.has(n.id)) emit(n.id, 0)       if (!hasReturn) lines.push('return null;')            const script = lines.join('\n')       try {         const AF = Object.getPrototypeOf(async function () {}).constructor         new AF('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', script)       } catch (e) {         errors.push('生成脚本语法错误: ' + e.message)         return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }       }       if (errors.length) return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }       return { ok: true, errors: [], script, meta: buildMeta(dag, defaultName) }     }          function buildMeta(dag, defaultName) {       return {         name: String(dag.name || defaultName || '未命名工作流'),         description: String(dag.description || '由 Workflow Studio 可视化编排生成'),       }     }     
     const NODE_TYPES = [
       { type: 'agent', label: '智能体', hint: '启动一个子 AI 完成任务', color: '#8d6a3f' },
       { type: 'parallel', label: '并行', hint: '同时执行下面连接的智能体', color: '#5a7a5a' },
       { type: 'pipeline', label: '串行', hint: '依次执行下面连接的智能体', color: '#5a6a8a' },
+      { type: 'condition', label: '条件', hint: 'if 判断，子分支仅在表达式成立时执行', color: '#8a5a8a' },
+      { type: 'js', label: '自定义 JS', hint: '原样输出 JS 代码（脚本本身支持）', color: '#5a8a8a' },
+      { type: 'shell', label: 'Shell 命令', hint: '交由子 agent 用 bash 工具间接执行', color: '#8a6a4a' },
       { type: 'phase', label: '阶段', hint: '标记一个进度阶段', color: '#8a7a5a' },
       { type: 'log', label: '日志', hint: '输出一条进度说明', color: '#77736b' },
       { type: 'return', label: '返回值', hint: '工作流的最终结果（JSON）', color: '#a3553f' },
     ]
+
+    /* ---------- 本地持久化（localStorage） ---------- */
+    const LS = { settings: 'ws.settings', flow: 'ws.flow', history: 'ws.history' }
+    function lsGet(key, fallback) {
+      try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v) } catch { return fallback }
+    }
+    function lsSet(key, value) { try { localStorage.setItem(key, JSON.stringify(value)) } catch {} }
+    function loadSettings() {
+      const s = lsGet(LS.settings, null)
+      return { defaultName: (s && s.defaultName) || '我的工作流', showHelp: s ? s.showHelp !== false : true }
+    }
+    function pushHistory(entry) {
+      const list = lsGet(LS.history, [])
+      list.unshift({ at: Date.now(), ...entry })
+      lsSet(LS.history, list.slice(0, 60)) // 仅保留最近 60 次
+    }
 
     // 按钮：opt 可覆盖任意 button 属性（含 style / disabled）
     const btn = (label, onClick, opt = {}) => h('button', {
@@ -88,8 +64,8 @@ window.__ModuleLoader__.load({
       ...(opt.disabled !== undefined ? { disabled: opt.disabled } : {}),
     }, label)
 
-    /* 设置页状态（模块级，供面板与设置共享） */
-    let settings = { defaultName: '我的工作流', showHelp: true }
+    /* 设置页状态（模块级，供面板与设置共享；从 localStorage 恢复） */
+    let settings = loadSettings()
 
     function PanelIcon({ size }) {
       return h('svg', { width: size || 18, height: size || 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'aria-hidden': true },
@@ -99,19 +75,35 @@ window.__ModuleLoader__.load({
     }
 
     function StudioPage() {
-      const [name, setName] = React.useState(settings.defaultName)
-      const [nodes, setNodes] = React.useState([
-        { id: 'a1', type: 'agent', prompt: '请审查这个项目的代码，指出潜在问题。' },
-        { id: 'ret', type: 'return', value: { 完成: true } },
-      ])
-      const [edges, setEdges] = React.useState([{ from: 'a1', to: 'ret' }])
+      const savedFlow = lsGet(LS.flow, null)
+      const [name, setName] = React.useState(savedFlow ? savedFlow.name : settings.defaultName)
+      const [nodes, setNodes] = React.useState(savedFlow && Array.isArray(savedFlow.nodes) && savedFlow.nodes.length
+        ? savedFlow.nodes
+        : [
+            { id: 'a1', type: 'agent', prompt: '请审查这个项目的代码，指出潜在问题。' },
+            { id: 'ret', type: 'return', value: { 完成: true } },
+          ])
+      const [edges, setEdges] = React.useState(savedFlow && Array.isArray(savedFlow.edges) ? savedFlow.edges : [{ from: 'a1', to: 'ret' }])
       const [selected, setSelected] = React.useState('a1')
       const [notice, setNotice] = React.useState('')
+      const [history, setHistory] = React.useState(() => lsGet(LS.history, []))
+      const [showHistory, setShowHistory] = React.useState(false)
       const linkFrom = React.useRef(null)
+
+      // 自动保存工作流（名称/节点/连线变化即写入本地）
+      React.useEffect(() => { lsSet(LS.flow, { name, nodes, edges }) }, [name, nodes, edges])
 
       const addNode = type => {
         const id = type + '_' + Date.now().toString(36).slice(-4)
-        setNodes(prev => [...prev, type === 'agent' ? { id, type, prompt: '描述这个智能体要做什么…' } : { id, type, label: NODE_TYPES.find(t => t.type === type).label, value: {} }])
+        const defaults = {
+          agent: { prompt: '描述这个智能体要做什么…' },
+          condition: { expr: 'args.enable === true' },
+          js: { code: '// 在这里写 JS，可用 agent/parallel/pipeline/phase/log/args' },
+          shell: { command: 'echo hello' },
+          return: { value: {} },
+        }
+        const extra = defaults[type] || { label: NODE_TYPES.find(t => t.type === type).label }
+        setNodes(prev => [...prev, { id, type, ...extra }])
         setSelected(id)
       }
       const updateNode = patch => setNodes(prev => prev.map(n => n.id === selected ? { ...n, ...patch } : n))
@@ -127,8 +119,11 @@ window.__ModuleLoader__.load({
       const copyJson = () => {
         const json = JSON.stringify({ name, meta: compiled.meta, script: compiled.script, args: {} }, null, 2)
         if (navigator.clipboard) navigator.clipboard.writeText(json)
-        setNotice('已复制完整调用参数（含 name / meta / script / args），可直接交给助手。')
+        pushHistory({ name, agentCount: nodes.filter(n => n.type === 'agent').length, script: compiled.script })
+        setHistory(lsGet(LS.history, []))
+        setNotice('已复制完整调用参数，并记录到运行历史）。交给助手调用 workflow 工具运行。')
       }
+      const clearHistory = () => { lsSet(LS.history, []); setHistory([]); setNotice('运行历史已清空') }
       const exportDag = () => {
         const blob = new Blob([JSON.stringify({ name, nodes, edges }, null, 2)], { type: 'application/json' })
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'workflow.json'; a.click(); URL.revokeObjectURL(a.href)
@@ -151,7 +146,8 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
             h('input', { value: name, onChange: e => setName(e.target.value), style: inputStyle, placeholder: '工作流名称' }),
             h('label', { style: { ...inputStyle, cursor: 'pointer', display: 'inline-flex', alignItems: 'center' } }, '导入', h('input', { type: 'file', accept: '.json', hidden: true, onChange: importDag })),
-            btn('导出', exportDag)
+            btn('导出', exportDag),
+            btn('运行历史 (' + history.length + ')', () => setShowHistory(v => !v))
           )
         ),
         settings.showHelp && h('div', { style: { padding: '10px 14px', border: '1px solid ' + C.border, borderRadius: 8, background: C.layer1, fontSize: 13, color: C.muted, marginBottom: 14 } },
@@ -179,6 +175,9 @@ window.__ModuleLoader__.load({
                 btn('连线', e => { e.stopPropagation(); linkFrom.current = n.id; setNotice('已选择「' + n.id + '」，点击目标节点完成连线') }, { style: { fontSize: 11, padding: '3px 8px' } })
               ),
               n.type === 'agent' && h('div', { style: { fontSize: 13, marginTop: 8, color: C.muted } }, n.prompt),
+              n.type === 'condition' && h('div', { style: { fontSize: 13, marginTop: 8, color: C.muted } }, 'if (' + n.expr + ')'),
+              n.type === 'js' && h('div', { style: { fontSize: 12, marginTop: 8, color: C.muted, fontFamily: 'monospace' } }, (n.code || '').slice(0, 80)),
+              n.type === 'shell' && h('div', { style: { fontSize: 12, marginTop: 8, color: C.muted, fontFamily: 'monospace' } }, '$ ' + n.command),
               (n.type === 'phase' || n.type === 'log') && h('div', { style: { fontSize: 13, marginTop: 8, color: C.muted } }, n.label)
             )),
             h('div', { style: { fontSize: 12, color: C.muted, marginTop: 10, lineHeight: 1.7 } }, '连线：' + (edges.length ? edges.map(e => e.from + ' → ' + e.to).join('，') : '暂无'))
@@ -189,6 +188,9 @@ window.__ModuleLoader__.load({
             cur ? h('div', { style: { marginBottom: 12 } },
               h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 8 } }, '类型：' + cur.type + '　编号：' + cur.id),
               cur.type === 'agent' && h('textarea', { value: cur.prompt || '', onChange: e => updateNode({ prompt: e.target.value }), rows: 4, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8, resize: 'vertical' } }),
+              cur.type === 'condition' && h('input', { value: cur.expr || '', onChange: e => updateNode({ expr: e.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 }, placeholder: 'JS 表达式，如 args.enable === true' }),
+              cur.type === 'js' && h('textarea', { value: cur.code || '', onChange: e => updateNode({ code: e.target.value }), rows: 5, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8, resize: 'vertical', fontFamily: 'monospace' } }),
+              cur.type === 'shell' && h('input', { value: cur.command || '', onChange: e => updateNode({ command: e.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 }, placeholder: 'Shell 命令' }),
               (cur.type === 'phase' || cur.type === 'log') && h('input', { value: cur.label || '', onChange: e => updateNode({ label: e.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
               cur.type === 'return' && h('input', { value: JSON.stringify(cur.value || {}), onChange: e => { try { updateNode({ value: JSON.parse(e.target.value) }) } catch {} }, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
               btn('删除此节点', delNode, { style: { color: '#c0392b' } })
@@ -201,6 +203,24 @@ window.__ModuleLoader__.load({
             )
           )
         ),
+        showHistory && h('div', { style: { border: '1px solid ' + C.border, borderRadius: 8, padding: 12, marginTop: 12, background: C.layer1 } },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+            h('strong', { style: { fontSize: 13 } }, '运行历史（最近 60 次，保存在本机）'),
+            h('div', null, btn('清空', clearHistory, { style: { fontSize: 11, padding: '3px 8px', color: '#c0392b' } }), ' ', btn('关闭', () => setShowHistory(false), { style: { fontSize: 11, padding: '3px 8px' } }))
+          ),
+          history.length === 0
+            ? h('p', { style: { fontSize: 12, color: C.muted } }, '暂无记录。点「复制调用参数」会记录一次运行。')
+            : h('div', { style: { maxHeight: 240, overflowY: 'auto' } }, history.map((item, i) => h('div', {
+                key: i, style: { padding: '8px 0', borderBottom: '1px solid ' + C.border, fontSize: 12 },
+              },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between' } },
+                  h('strong', null, item.name || '未命名工作流'),
+                  h('span', { style: { color: C.muted } }, new Date(item.at).toLocaleString('zh-CN'))
+                ),
+                h('div', { style: { color: C.muted, marginTop: 4 } }, '智能体 ' + (item.agentCount || 0) + ' 个'),
+                h('pre', { style: { fontSize: 11, color: C.muted, margin: '6px 0 0', whiteSpace: 'pre-wrap', maxHeight: 80, overflow: 'auto' } }, (item.script || '').slice(0, 300))
+              )))
+        ),
         notice && h('div', { style: { padding: '10px 0', fontSize: 13, color: C.muted } }, notice)
       )
     }
@@ -209,12 +229,12 @@ window.__ModuleLoader__.load({
     function SettingsPage() {
       const [defaultName, setDefaultName] = React.useState(settings.defaultName)
       const [showHelp, setShowHelp] = React.useState(settings.showHelp)
-      const change = (patch, msg) => { settings = { ...settings, ...patch }; setNotice(msg) }
+      const change = (patch, msg) => { settings = { ...settings, ...patch }; lsSet(LS.settings, settings); setNotice(msg || '设置已保存') }
       const [notice, setNotice] = React.useState('')
       const section = { fontSize: 13, color: C.muted, margin: '0 0 8px' }
       const rowStyle = { padding: '12px 0', borderBottom: '1px solid ' + C.border, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }
       return h('div', { style: { padding: '8px 0', color: C.fg, fontSize: 14 } },
-        h('p', { style: { fontSize: 13, color: C.muted, marginBottom: 12 } }, '可视化 Agent 工作流编排器的设置。这些设置仅保存在当前会话中。'),
+        h('p', { style: { fontSize: 13, color: C.muted, marginBottom: 12 } }, '可视化 Agent 工作流编排器的设置。设置与工作流自动保存在本机浏览器（localStorage），刷新或重启不会丢失。'),
         h('div', { style: rowStyle },
           h('div', null, h('div', null, '新工作流默认名称'), h('div', { style: { fontSize: 12, color: C.muted, marginTop: 4 } }, '新建工作流时使用的名称')),
           h('input', { value: defaultName, onChange: e => { setDefaultName(e.target.value); change({ defaultName: e.target.value }, '') }, style: { padding: '6px 8px', border: '1px solid ' + C.border, borderRadius: 6, background: C.layer2, color: C.fg } })
