@@ -1,0 +1,57 @@
+{
+  "name": "dsh-workflow-studio",
+  "version": "1.0.0",
+  "description": "DeepSeek Harness 可视化 Agent 工作流编排器：侧边栏面板中用节点连线构建 DAG，编译成 DSH 原生 workflow 脚本执行。支持 9 种节点、本地自动保存、运行历史、中文界面与设置页。",
+  "type": "module",
+  "main": "index.js",
+  "icon": "icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/",
+    "docs/",
+    "icon.svg",
+    "README.md"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workflow",
+    "agent",
+    "orchestration",
+    "可视化"
+  ],
+  "author": {
+    "name": "Maj-05",
+    "url": "https://github.com/Maj-05"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Maj-05/dsh-workflow-studio.git"
+  },
+  "homepage": "https://github.com/Maj-05/dsh-workflow-studio#readme",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  }
+}
