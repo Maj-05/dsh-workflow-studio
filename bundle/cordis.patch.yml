@@ -1,0 +1,3 @@
+- insert:
+    - id: workflow-studio
+      name: '@local/workflow-studio'
