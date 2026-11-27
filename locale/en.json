@@ -1,0 +1,17 @@
+{
+  "meta": {
+    "title": "Workflow Studio",
+    "description": "Visual Agent workflow editor in the sidebar: build a DAG by linking nodes, compiled to DSH native workflow scripts. Includes settings.",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": "Workflow",
+  "settings": {
+    "title": "Workflow Studio",
+    "description": "Settings for the visual Agent workflow editor",
+    "autoName": "Default workflow name",
+    "autoNameDesc": "Name used for newly created workflows",
+    "showHelp": "Show help text",
+    "showHelpDesc": "Show node help at the top of the workflow panel",
+    "help": "How to use: add nodes on the left, click a node's Link then click the target to connect, edit on the right, then copy the script and ask the assistant to run it with the workflow tool."
+  }
+}
