@@ -120,22 +120,22 @@ window.__ModuleLoader__.load({
             h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: .65 } }, '可视化编排 Agent 工作流 · 编译为 DSH 原生 workflow 脚本')
           ),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-            h('input', { value: name, onChange: e => setName(e.target.value), style: { padding: '6px 10px', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderRadius: 6, background: 'transparent', color: 'inherit' } }),
-            h('label', { style: { fontSize: 12, cursor: 'pointer', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderRadius: 6, padding: '6px 10px' } }, '导入', h('input', { type: 'file', accept: '.json', hidden: true, onChange: importDag })),
+            h('input', { value: name, onChange: e => setName(e.target.value), style: { padding: '6px 10px', border: '1px solid var(--dsw-alias-border-l1, #b8b3a9)', borderRadius: 6, background: 'transparent', color: 'inherit' } }),
+            h('label', { style: { fontSize: 12, cursor: 'pointer', border: '1px solid var(--dsw-alias-border-l1, #b8b3a9)', borderRadius: 6, padding: '6px 10px' } }, '导入', h('input', { type: 'file', accept: '.json', hidden: true, onChange: importDag })),
             h('button', { onClick: exportDag, style: { cursor: 'pointer' } }, '导出')
           )
         ),
         h('div', { style: { display: 'flex', flex: 1, minHeight: 0, gap: 12 } },
-          h('div', { style: { width: 150, flexShrink: 0, overflowY: 'auto', borderRight: '1px solid var(--dsw-alias-border, #b8b3a9)', paddingRight: 12 } },
+          h('div', { style: { width: 150, flexShrink: 0, overflowY: 'auto', borderRight: '1px solid var(--dsw-alias-border-l1, #b8b3a9)', paddingRight: 12 } },
             h('p', { style: { fontSize: 11, opacity: .65, marginTop: 0 } }, '添加节点'),
-            NODE_TYPES.map(t => h('button', { key: t.type, onClick: () => addNode(t.type), style: { display: 'block', width: '100%', marginBottom: 6, padding: '8px 10px', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderLeft: '3px solid ' + t.color, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', borderRadius: 4 } }, t.label))
+            NODE_TYPES.map(t => h('button', { key: t.type, onClick: () => addNode(t.type), style: { display: 'block', width: '100%', marginBottom: 6, padding: '8px 10px', border: '1px solid var(--dsw-alias-border-l1, #b8b3a9)', borderLeft: '3px solid ' + t.color, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', borderRadius: 4 } }, t.label))
           ),
           h('div', { style: { flex: 1, overflowY: 'auto', padding: 8 } },
             h('p', { style: { fontSize: 11, opacity: .65, marginTop: 0 } }, '节点画布 — 点「连」再点目标节点连线'),
             nodes.map(n => h('div', {
               key: n.id,
               onClick: () => { if (linkFrom.current) doLink(n.id); else setSelected(n.id) },
-              style: { padding: 10, marginBottom: 8, border: '1px solid ' + (selected === n.id ? '#8d6a3f' : 'var(--dsw-alias-border, #b8b3a9)'), borderLeft: '3px solid ' + (NODE_TYPES.find(t => t.type === n.type)?.color || '#888'), borderRadius: 6, background: 'var(--dsw-alias-panel, rgba(127,127,127,.06))', cursor: 'pointer' },
+              style: { padding: 10, marginBottom: 8, border: '1px solid ' + (selected === n.id ? '#8d6a3f' : 'var(--dsw-alias-border-l1, #b8b3a9)'), borderLeft: '3px solid ' + (NODE_TYPES.find(t => t.type === n.type)?.color || '#888'), borderRadius: 6, background: 'var(--dsw-alias-bg-layer-1, rgba(127,127,127,.06))', cursor: 'pointer' },
             },
               h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 12 } },
                 h('strong', null, n.type.toUpperCase() + ' · ' + n.id),
@@ -146,7 +146,7 @@ window.__ModuleLoader__.load({
             )),
             h('div', { style: { fontSize: 11, opacity: .6, marginTop: 8 } }, '连线: ' + (edges.length ? edges.map(e => e.from + '→' + e.to).join(', ') : '无'))
           ),
-          h('div', { style: { width: 320, flexShrink: 0, overflowY: 'auto', borderLeft: '1px solid var(--dsw-alias-border, #b8b3a9)', paddingLeft: 12, display: 'flex', flexDirection: 'column' } },
+          h('div', { style: { width: 320, flexShrink: 0, overflowY: 'auto', borderLeft: '1px solid var(--dsw-alias-border-l1, #b8b3a9)', paddingLeft: 12, display: 'flex', flexDirection: 'column' } },
             h('p', { style: { fontSize: 11, opacity: .65, marginTop: 0 } }, '属性'),
             cur && h('div', null,
               h('div', { style: { fontSize: 12, marginBottom: 8 } }, '类型: ' + cur.type + ' · id: ' + cur.id),
@@ -156,7 +156,7 @@ window.__ModuleLoader__.load({
               h('button', { onClick: delNode, style: { color: '#a3553f', cursor: 'pointer', marginBottom: 10, background: 'transparent', border: 0 } }, '删除节点')
             ),
             h('p', { style: { fontSize: 11, opacity: .65, margin: '8px 0 4px' } }, '生成的 workflow 脚本'),
-            h('pre', { style: { flex: 1, fontSize: 11, background: 'var(--dsw-alias-bg2, rgba(127,127,127,.1))', padding: 8, borderRadius: 4, overflow: 'auto', whiteSpace: 'pre-wrap', minHeight: 160 } }, compiled.script || compiled.errors.join('\n')),
+            h('pre', { style: { flex: 1, fontSize: 11, background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,.1))', padding: 8, borderRadius: 4, overflow: 'auto', whiteSpace: 'pre-wrap', minHeight: 160 } }, compiled.script || compiled.errors.join('\n')),
             h('button', { onClick: copyScript, disabled: !compiled.ok, style: { marginTop: 8, padding: '8px', cursor: compiled.ok ? 'pointer' : 'not-allowed', background: '#8d6a3f', color: '#fff', border: 0, borderRadius: 4 } }, '复制脚本')
           )
         ),
@@ -180,9 +180,10 @@ window.__ModuleLoader__.load({
         }, PanelIcon))
 
         // 中央面板（keyed slot，key 与 sidebar id 相同）
-        ctx.slots.inject('main', function* () {
-          yield ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, StudioPage)
-        })
+        ctx.slots.inject('main', () => ctx.slots.register(
+          { name: 'main', key: PANEL_ID },
+          StudioPage
+        ))
       },
     }
   },
