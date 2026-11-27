@@ -1,0 +1,17 @@
+{
+  "meta": {
+    "title": "Workflow Studio 工作流编排器",
+    "description": "在侧边栏提供可视化 Agent 工作流编排面板：拖节点连线构建 DAG，编译为 DSH 原生 workflow 脚本。含设置页。",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": "工作流",
+  "settings": {
+    "title": "工作流编排器",
+    "description": "可视化编排 Agent 工作流的设置",
+    "autoName": "新工作流默认名称",
+    "autoNameDesc": "新建工作流时使用的默认名称",
+    "showHelp": "显示使用说明",
+    "showHelpDesc": "在工作流面板顶部显示节点说明",
+    "help": "使用说明：左侧添加节点 → 点节点的「连」再点目标节点连线 → 右侧编辑内容 → 复制脚本交给助手调用 workflow 工具运行。"
+  }
+}
