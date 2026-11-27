@@ -1,11 +1,15 @@
-/* Workflow Studio —— Client 半：shell.overlay 里的可视化 DAG 编辑器。
- * 编译逻辑内联在此（模块加载器下不跨包 require），与 src/compiler.js 保持一致。
+/* Workflow Studio —— Client 半：作为真正的内置面板接入 DSH。
+ * 侧边栏图标注册到 sidebar.panellist；页面注册到 main（keyed, key=panel id）。
+ * 编译逻辑内联（模块加载器下不跨包 require），与 src/compiler.js 保持一致。
  */
 window.__ModuleLoader__.load({
   id: '@local/workflow-studio',
   factory(require) {
     const React = require('react')
     const h = React.createElement
+
+    const PANEL_ID = 'workflow-studio'
+    const NS = 'workflowStudio'
 
     /* ---------- 内联编译器（与 compiler.js 同步） ---------- */
     function compile(dag) {
@@ -57,8 +61,18 @@ window.__ModuleLoader__.load({
       { type: 'return', label: 'Return', color: '#a3553f' },
     ]
 
-    function Studio() {
-      const [open, setOpen] = React.useState(false)
+    /* 侧边栏图标：sidebar 拥有按钮/标签/选中态，这里只画图标 */
+    function PanelIcon({ size }) {
+      return h('svg', { width: size || 18, height: size || 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'aria-hidden': true },
+        h('circle', { cx: 5, cy: 6, r: 2.2 }),
+        h('circle', { cx: 19, cy: 6, r: 2.2 }),
+        h('circle', { cx: 12, cy: 18, r: 2.2 }),
+        h('path', { d: 'M5 8 L5 12 Q5 14 7 14 L10 16 M19 8 L19 12 Q19 14 17 14 L14 16' })
+      )
+    }
+
+    /* 中央面板页面 */
+    function StudioPage() {
       const [name, setName] = React.useState('My workflow')
       const [nodes, setNodes] = React.useState([
         { id: 'a1', type: 'agent', prompt: '审查代码' },
@@ -66,11 +80,11 @@ window.__ModuleLoader__.load({
       ])
       const [edges, setEdges] = React.useState([{ from: 'a1', to: 'ret' }])
       const [selected, setSelected] = React.useState('a1')
-      const [result, setResult] = React.useState(null)
+      const [result, setResult] = React.useState('')
 
       const addNode = type => {
         const id = type + '_' + Date.now().toString(36).slice(-4)
-        setNodes(prev => [...prev, type === 'agent' ? { id, type, prompt: '新任务' } : { id, type, label: type + ' 节点' }])
+        setNodes(prev => [...prev, type === 'agent' ? { id, type, prompt: '新任务' } : { id, type, label: type + ' 节点', value: {} }])
         setSelected(id)
       }
       const updateNode = patch => setNodes(prev => prev.map(n => n.id === selected ? { ...n, ...patch } : n))
@@ -86,78 +100,89 @@ window.__ModuleLoader__.load({
         if (from && from !== toId) setEdges(prev => [...prev, { from, to: toId }])
       }
       const compiled = React.useMemo(() => compile({ name, nodes, edges }), [name, nodes, edges])
-      const copyScript = () => { if (navigator.clipboard) navigator.clipboard.writeText(compiled.script); setResult('已复制脚本到剪贴板，粘贴给助手并调用 workflow 工具即可运行') }
-
-      if (!open) {
-        return h('button', {
-          onClick: () => setOpen(true),
-          title: 'Workflow Studio',
-          style: { border: '1px solid var(--dsw-alias-border, #888)', borderRadius: 6, padding: '4px 10px', background: 'transparent', color: 'var(--dsw-alias-fg, inherit)', cursor: 'pointer', fontSize: 12 },
-        }, '⚡ 工作流')
+      const copyScript = () => {
+        if (navigator.clipboard && compiled.ok) { navigator.clipboard.writeText(compiled.script); setResult('已复制脚本。粘贴给助手并让它调用 workflow 工具运行。') }
+      }
+      const exportDag = () => {
+        const blob = new Blob([JSON.stringify({ name, nodes, edges }, null, 2)], { type: 'application/json' })
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'workflow.json'; a.click(); URL.revokeObjectURL(a.href)
+      }
+      const importDag = e => {
+        const file = e.target.files && e.target.files[0]; if (!file) return
+        file.text().then(txt => { try { const d = JSON.parse(txt); setName(d.name || 'Imported'); setNodes(d.nodes || []); setEdges(d.edges || []); setSelected(null); setResult('已导入') } catch (err) { setResult('导入失败: ' + err.message) } })
       }
 
       const cur = nodes.find(n => n.id === selected)
-      return h('div', {
-        style: { position: 'fixed', inset: 0, zIndex: 99999, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
-        onClick: e => { if (e.target === e.currentTarget) setOpen(false) },
-      },
-        h('div', {
-          style: { width: 'min(1000px, 94vw)', height: 'min(720px, 92vh)', background: 'var(--dsw-alias-bg, #f4f2ed)', color: 'var(--dsw-alias-fg, #141614)', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderRadius: 10, display: 'flex', flexDirection: 'column', overflow: 'hidden', fontFamily: 'inherit' },
-        },
-          h('div', { style: { padding: '12px 16px', borderBottom: '1px solid var(--dsw-alias-border, #b8b3a9)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-            h('strong', null, '⚡ Workflow Studio'),
-            h('div', null,
-              h('input', { value: name, onChange: e => setName(e.target.value), style: { padding: '5px 8px', marginRight: 8, background: 'transparent', color: 'inherit', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderRadius: 4 } }),
-              h('button', { onClick: () => setOpen(false), style: { cursor: 'pointer' } }, '✕')
-            )
+      return h('div', { style: { padding: '20px 24px', display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box', overflow: 'hidden' } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 10 } },
+          h('div', null,
+            h('h2', { style: { margin: 0, fontSize: 18 } }, '⚡ Workflow Studio'),
+            h('p', { style: { margin: '4px 0 0', fontSize: 12, opacity: .65 } }, '可视化编排 Agent 工作流 · 编译为 DSH 原生 workflow 脚本')
           ),
-          h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } },
-            // 左：节点面板
-            h('div', { style: { width: 160, padding: 12, borderRight: '1px solid var(--dsw-alias-border, #b8b3a9)', overflowY: 'auto' } },
-              h('p', { style: { fontSize: 11, opacity: .7, marginTop: 0 } }, '添加节点'),
-              NODE_TYPES.map(t => h('button', { key: t.type, onClick: () => addNode(t.type), style: { display: 'block', width: '100%', marginBottom: 6, padding: '7px 9px', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderLeft: '3px solid ' + t.color, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', borderRadius: 4 } }, t.label))
-            ),
-            // 中：画布
-            h('div', { style: { flex: 1, padding: 12, overflowY: 'auto', background: 'var(--dsw-alias-bg2, #e8e5e1)' } },
-              h('p', { style: { fontSize: 11, opacity: .7, marginTop: 0 } }, '点击「连」再点另一节点来连线'),
-              nodes.map(n => h('div', {
-                key: n.id,
-                onClick: () => { if (linkFrom.current) doLink(n.id); else setSelected(n.id) },
-                style: { padding: 10, marginBottom: 8, border: '1px solid ' + (selected === n.id ? '#8d6a3f' : 'var(--dsw-alias-border, #b8b3a9)'), borderLeft: '3px solid ' + (NODE_TYPES.find(t => t.type === n.type)?.color || '#888'), borderRadius: 6, background: 'var(--dsw-alias-panel, #faf9f5)', cursor: 'pointer' },
-              },
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 12 } },
-                  h('strong', null, n.type.toUpperCase() + ' · ' + n.id),
-                  h('button', { onClick: e => { e.stopPropagation(); linkFrom.current = n.id; setResult('已选 ' + n.id + '，点击目标节点连线') }, style: { fontSize: 11, cursor: 'pointer' } }, '连')
-                ),
-                n.type === 'agent' && h('div', { style: { fontSize: 12, marginTop: 6, opacity: .85 } }, n.prompt),
-                (n.type === 'phase' || n.type === 'log') && h('div', { style: { fontSize: 12, marginTop: 6, opacity: .85 } }, n.label)
-              ))
-            ),
-            // 右：属性 + 脚本
-            h('div', { style: { width: 320, padding: 12, borderLeft: '1px solid var(--dsw-alias-border, #b8b3a9)', overflowY: 'auto', display: 'flex', flexDirection: 'column' } },
-              h('p', { style: { fontSize: 11, opacity: .7, marginTop: 0 } }, '属性'),
-              cur && h('div', null,
-                cur.type === 'agent' && h('textarea', { value: cur.prompt || '', onChange: e => updateNode({ prompt: e.target.value }), rows: 4, style: { width: '100%', marginBottom: 8 } }),
-                (cur.type === 'phase' || cur.type === 'log') && h('input', { value: cur.label || '', onChange: e => updateNode({ label: e.target.value }), style: { width: '100%', marginBottom: 8 } }),
-                cur.type === 'return' && h('input', { value: JSON.stringify(cur.value || {}), onChange: e => { try { updateNode({ value: JSON.parse(e.target.value) }) } catch {} }, style: { width: '100%', marginBottom: 8 } }),
-                h('button', { onClick: delNode, style: { color: '#a3553f', cursor: 'pointer', marginBottom: 10 } }, '删除节点')
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+            h('input', { value: name, onChange: e => setName(e.target.value), style: { padding: '6px 10px', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderRadius: 6, background: 'transparent', color: 'inherit' } }),
+            h('label', { style: { fontSize: 12, cursor: 'pointer', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderRadius: 6, padding: '6px 10px' } }, '导入', h('input', { type: 'file', accept: '.json', hidden: true, onChange: importDag })),
+            h('button', { onClick: exportDag, style: { cursor: 'pointer' } }, '导出')
+          )
+        ),
+        h('div', { style: { display: 'flex', flex: 1, minHeight: 0, gap: 12 } },
+          h('div', { style: { width: 150, flexShrink: 0, overflowY: 'auto', borderRight: '1px solid var(--dsw-alias-border, #b8b3a9)', paddingRight: 12 } },
+            h('p', { style: { fontSize: 11, opacity: .65, marginTop: 0 } }, '添加节点'),
+            NODE_TYPES.map(t => h('button', { key: t.type, onClick: () => addNode(t.type), style: { display: 'block', width: '100%', marginBottom: 6, padding: '8px 10px', border: '1px solid var(--dsw-alias-border, #b8b3a9)', borderLeft: '3px solid ' + t.color, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left', borderRadius: 4 } }, t.label))
+          ),
+          h('div', { style: { flex: 1, overflowY: 'auto', padding: 8 } },
+            h('p', { style: { fontSize: 11, opacity: .65, marginTop: 0 } }, '节点画布 — 点「连」再点目标节点连线'),
+            nodes.map(n => h('div', {
+              key: n.id,
+              onClick: () => { if (linkFrom.current) doLink(n.id); else setSelected(n.id) },
+              style: { padding: 10, marginBottom: 8, border: '1px solid ' + (selected === n.id ? '#8d6a3f' : 'var(--dsw-alias-border, #b8b3a9)'), borderLeft: '3px solid ' + (NODE_TYPES.find(t => t.type === n.type)?.color || '#888'), borderRadius: 6, background: 'var(--dsw-alias-panel, rgba(127,127,127,.06))', cursor: 'pointer' },
+            },
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 12 } },
+                h('strong', null, n.type.toUpperCase() + ' · ' + n.id),
+                h('button', { onClick: e => { e.stopPropagation(); linkFrom.current = n.id; setResult('已选 ' + n.id + '，点目标节点连线') }, style: { fontSize: 11, cursor: 'pointer' } }, '连')
               ),
-              h('p', { style: { fontSize: 11, opacity: .7, margin: '8px 0 4px' } }, '生成的 workflow 脚本'),
-              h('pre', { style: { flex: 1, fontSize: 11, background: 'var(--dsw-alias-bg2, #e8e5e1)', padding: 8, borderRadius: 4, overflow: 'auto', whiteSpace: 'pre-wrap' } }, compiled.script || compiled.errors.join('\n')),
-              h('button', { onClick: copyScript, disabled: !compiled.ok, style: { marginTop: 8, padding: '8px', cursor: 'pointer', background: '#8d6a3f', color: '#fff', border: 0, borderRadius: 4 } }, '复制脚本')
-            )
+              n.type === 'agent' && h('div', { style: { fontSize: 12, marginTop: 6, opacity: .85 } }, n.prompt),
+              (n.type === 'phase' || n.type === 'log') && h('div', { style: { fontSize: 12, marginTop: 6, opacity: .85 } }, n.label)
+            )),
+            h('div', { style: { fontSize: 11, opacity: .6, marginTop: 8 } }, '连线: ' + (edges.length ? edges.map(e => e.from + '→' + e.to).join(', ') : '无'))
           ),
-          result && h('div', { style: { padding: '8px 16px', borderTop: '1px solid var(--dsw-alias-border, #b8b3a9)', fontSize: 12 } }, result)
-        )
+          h('div', { style: { width: 320, flexShrink: 0, overflowY: 'auto', borderLeft: '1px solid var(--dsw-alias-border, #b8b3a9)', paddingLeft: 12, display: 'flex', flexDirection: 'column' } },
+            h('p', { style: { fontSize: 11, opacity: .65, marginTop: 0 } }, '属性'),
+            cur && h('div', null,
+              h('div', { style: { fontSize: 12, marginBottom: 8 } }, '类型: ' + cur.type + ' · id: ' + cur.id),
+              cur.type === 'agent' && h('textarea', { value: cur.prompt || '', onChange: e => updateNode({ prompt: e.target.value }), rows: 4, style: { width: '100%', marginBottom: 8, boxSizing: 'border-box' } }),
+              (cur.type === 'phase' || cur.type === 'log') && h('input', { value: cur.label || '', onChange: e => updateNode({ label: e.target.value }), style: { width: '100%', marginBottom: 8, boxSizing: 'border-box' } }),
+              cur.type === 'return' && h('input', { value: JSON.stringify(cur.value || {}), onChange: e => { try { updateNode({ value: JSON.parse(e.target.value) }) } catch {} }, style: { width: '100%', marginBottom: 8, boxSizing: 'border-box' } }),
+              h('button', { onClick: delNode, style: { color: '#a3553f', cursor: 'pointer', marginBottom: 10, background: 'transparent', border: 0 } }, '删除节点')
+            ),
+            h('p', { style: { fontSize: 11, opacity: .65, margin: '8px 0 4px' } }, '生成的 workflow 脚本'),
+            h('pre', { style: { flex: 1, fontSize: 11, background: 'var(--dsw-alias-bg2, rgba(127,127,127,.1))', padding: 8, borderRadius: 4, overflow: 'auto', whiteSpace: 'pre-wrap', minHeight: 160 } }, compiled.script || compiled.errors.join('\n')),
+            h('button', { onClick: copyScript, disabled: !compiled.ok, style: { marginTop: 8, padding: '8px', cursor: compiled.ok ? 'pointer' : 'not-allowed', background: '#8d6a3f', color: '#fff', border: 0, borderRadius: 4 } }, '复制脚本')
+          )
+        ),
+        result && h('div', { style: { padding: '8px 0', fontSize: 12, opacity: .85 } }, result)
       )
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'locale', 'layout'],
       apply(ctx) {
-        return ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay', id: 'workflow-studio', order: 5,
-        }, Studio))
+        ctx.effect(() => ctx.locale.register(NS, {
+          zh: { panel: '工作流' },
+          en: { panel: 'Workflow' },
+        }), NS + ': dictionaries')
+        const t = ctx.locale.bind(NS)
+
+        // 侧边栏入口（sidebar 自己拥有按钮与选中态，这里只给图标和标签）
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist', id: PANEL_ID, order: 5,
+          label: () => t('panel'), locale: NS,
+        }, PanelIcon))
+
+        // 中央面板（keyed slot，key 与 sidebar id 相同）
+        ctx.slots.inject('main', function* () {
+          yield ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, StudioPage)
+        })
       },
     }
   },
