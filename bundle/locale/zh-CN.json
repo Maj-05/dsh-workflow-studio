@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Workflow Studio · 工作流编排器",
+    "description": "在 DSH 里用可视化节点编排多 Agent 工作流，编译为原生 workflow 脚本执行。",
+    "detail": "docs/DETAIL.md"
+  }
+}
