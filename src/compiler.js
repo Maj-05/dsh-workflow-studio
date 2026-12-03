@@ -98,6 +98,8 @@ export function compile(dag, defaultName) {
         lines.push(`${pad}var ${v(id)} = await ${n.type}([`)
         fns.forEach((f, i) => lines.push(pad + f + (i < fns.length - 1 ? ',' : '')))
         lines.push(`${pad}]);`)
+        agentKids.forEach(c => visited.add(c))
+        for (const c of agentKids) out.get(c).forEach(child => emit(child, depth))
         children.filter(c => byId.get(c).type !== 'agent').forEach(c => emit(c, depth))
         break
       }

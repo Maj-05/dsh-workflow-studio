@@ -23,8 +23,139 @@ window.__ModuleLoader__.load({
       btn: 'var(--dsw-alias-button-primary-fill)',
     }
 
-    /* ---------- 内联编译器（与 src/compiler.js 同源） ---------- 
-    function compile(dag, defaultName) {       const errors = []       if (!dag || typeof dag !== 'object') return { ok: false, errors: ['DAG 必须是对象'], script: '', meta: null }       const nodes = Array.isArray(dag.nodes) ? dag.nodes : []       const edges = Array.isArray(dag.edges) ? dag.edges : []       const byId = new Map()       for (const n of nodes) {         if (!n.id) errors.push('存在缺少 id 的节点')         if (!VALID.has(n.type)) errors.push(`节点 ${n.id} 类型 ${n.type} 不支持`)         if (byId.has(n.id)) errors.push(`节点 id 重复: ${n.id}`)         byId.set(n.id, n)       }       const out = new Map(nodes.map(n => [n.id, []]))       const indeg = new Map(nodes.map(n => [n.id, 0]))       for (const e of edges) {         if (!byId.has(e.from) || !byId.has(e.to)) { errors.push(`连线引用不存在节点: ${e.from} -> ${e.to}`); continue }         out.get(e.from).push(e.to)         indeg.set(e.to, indeg.get(e.to) + 1)       }       // 环检测       const deg = new Map(indeg)       const q = nodes.filter(n => deg.get(n.id) === 0).map(n => n.id)       const topo = []       while (q.length) {         const id = q.shift(); topo.push(id)         for (const to of out.get(id)) { deg.set(to, deg.get(to) - 1); if (deg.get(to) === 0) q.push(to) }       }       if (topo.length !== nodes.length) errors.push('存在循环连线，workflow 不支持循环依赖')       if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }            const js = s => JSON.stringify(String(s == null ? '' : s))       const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/\*\//g, '')}`]       const visited = new Set()       let hasReturn = false            function emit(id, depth) {         if (visited.has(id)) return         visited.add(id)         const n = byId.get(id)         const pad = '  '.repeat(depth)         const children = out.get(id).filter(c => !visited.has(c))         const v = name => `v_${String(id).replace(/[^A-Za-z0-9_]/g, '_')}`              switch (n.type) {           case 'agent':             lines.push(`${pad}var ${v(id)} = await agent(${js(n.prompt || '')}${n.schema ? `, { schema: ${JSON.stringify(n.schema)} }` : ''});`)             children.forEach(c => emit(c, depth))             break           case 'phase':             lines.push(`${pad}phase(${js(n.label || id)});`)             children.forEach(c => emit(c, depth))             break           case 'log':             lines.push(`${pad}log(${js(n.label || id)});`)             children.forEach(c => emit(c, depth))             break           case 'return':             lines.push(`${pad}return ${n.value ? JSON.stringify(n.value) : 'null'};`)             hasReturn = true             break           case 'js':             lines.push(`${pad}${String(n.code || '').trim()}`)             children.forEach(c => emit(c, depth))             break           case 'shell': {             const cmd = String(n.command || '').replace(/\s+/g, ' ').trim()             lines.push(`${pad}// Shell 节点：原生 workflow 无直接 shell hook，交由子 agent 使用 bash 工具执行`)             lines.push(`${pad}var ${v(id)} = await agent(${js('请使用 bash 工具执行以下命令，并报告结果：\n' + cmd)});`)             children.forEach(c => emit(c, depth))             break           }           case 'condition': {             const expr = String(n.expr || '').trim()             if (!expr) { errors.push(`条件节点 ${id} 缺少表达式`); break }             lines.push(`${pad}if (${expr}) {`)             children.forEach(c => emit(c, depth + 1))             lines.push(`${pad}}`)             break           }           case 'parallel': case 'pipeline': {             const agentKids = children.filter(c => byId.get(c).type === 'agent')             const fns = agentKids.map(c => `  () => agent(${js(byId.get(c).prompt || '')})`)             lines.push(`${pad}var ${v(id)} = await ${n.type}([`)             fns.forEach((f, i) => lines.push(pad + f + (i < fns.length - 1 ? ',' : '')))             lines.push(`${pad}]);`)             children.filter(c => byId.get(c).type !== 'agent').forEach(c => emit(c, depth))             break           }         }       }            const roots = nodes.filter(n => indeg.get(n.id) === 0).map(n => n.id)       for (const root of roots) emit(root, 0)       // 兜底：某些图结构下可能有未被 roots 触达的节点       for (const n of nodes) if (!visited.has(n.id)) emit(n.id, 0)       if (!hasReturn) lines.push('return null;')            const script = lines.join('\n')       try {         const AF = Object.getPrototypeOf(async function () {}).constructor         new AF('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', script)       } catch (e) {         errors.push('生成脚本语法错误: ' + e.message)         return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }       }       if (errors.length) return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }       return { ok: true, errors: [], script, meta: buildMeta(dag, defaultName) }     }          function buildMeta(dag, defaultName) {       return {         name: String(dag.name || defaultName || '未命名工作流'),         description: String(dag.description || '由 Workflow Studio 可视化编排生成'),       }     }     
+/**
+ * Workflow Studio 编译器 v2：DAG → DSH 原生 workflow 脚本。
+ *
+ * 原生 hook 只有 agent / parallel / pipeline / phase / log。
+ * 额外节点编译策略（不编造原生能力）：
+ *   - condition → JS if (expr) { 子树 }（脚本本身是 plain JS）
+ *   - js        → 原样输出用户代码
+ *   - shell     → 编译成 agent 提示，让子 agent 用 bash 工具间接执行
+ *
+ * 纯 JS，无浏览器依赖，可在 Node 下完整单测。
+ */
+
+const VALID = new Set(['agent', 'parallel', 'pipeline', 'phase', 'log', 'return', 'condition', 'js', 'shell'])
+
+/** 编译结果：{ ok, errors, script, meta } */
+function compile(dag, defaultName) {
+  const errors = []
+  if (!dag || typeof dag !== 'object') return { ok: false, errors: ['DAG 必须是对象'], script: '', meta: null }
+  const nodes = Array.isArray(dag.nodes) ? dag.nodes : []
+  const edges = Array.isArray(dag.edges) ? dag.edges : []
+  const byId = new Map()
+  for (const n of nodes) {
+    if (!n.id) errors.push('存在缺少 id 的节点')
+    if (!VALID.has(n.type)) errors.push(`节点 ${n.id} 类型 ${n.type} 不支持`)
+    if (byId.has(n.id)) errors.push(`节点 id 重复: ${n.id}`)
+    byId.set(n.id, n)
+  }
+  const out = new Map(nodes.map(n => [n.id, []]))
+  const indeg = new Map(nodes.map(n => [n.id, 0]))
+  for (const e of edges) {
+    if (!byId.has(e.from) || !byId.has(e.to)) { errors.push(`连线引用不存在节点: ${e.from} -> ${e.to}`); continue }
+    out.get(e.from).push(e.to)
+    indeg.set(e.to, indeg.get(e.to) + 1)
+  }
+  // 环检测
+  const deg = new Map(indeg)
+  const q = nodes.filter(n => deg.get(n.id) === 0).map(n => n.id)
+  const topo = []
+  while (q.length) {
+    const id = q.shift(); topo.push(id)
+    for (const to of out.get(id)) { deg.set(to, deg.get(to) - 1); if (deg.get(to) === 0) q.push(to) }
+  }
+  if (topo.length !== nodes.length) errors.push('存在循环连线，workflow 不支持循环依赖')
+  if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }
+
+  const js = s => JSON.stringify(String(s == null ? '' : s))
+  const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/\*\//g, '')}`]
+  const visited = new Set()
+  let hasReturn = false
+
+  function emit(id, depth) {
+    if (visited.has(id)) return
+    visited.add(id)
+    const n = byId.get(id)
+    const pad = '  '.repeat(depth)
+    const children = out.get(id).filter(c => !visited.has(c))
+    const v = name => `v_${String(id).replace(/[^A-Za-z0-9_]/g, '_')}`
+
+    switch (n.type) {
+      case 'agent':
+        lines.push(`${pad}var ${v(id)} = await agent(${js(n.prompt || '')}${n.schema ? `, { schema: ${JSON.stringify(n.schema)} }` : ''});`)
+        children.forEach(c => emit(c, depth))
+        break
+      case 'phase':
+        lines.push(`${pad}phase(${js(n.label || id)});`)
+        children.forEach(c => emit(c, depth))
+        break
+      case 'log':
+        lines.push(`${pad}log(${js(n.label || id)});`)
+        children.forEach(c => emit(c, depth))
+        break
+      case 'return':
+        lines.push(`${pad}return ${n.value ? JSON.stringify(n.value) : 'null'};`)
+        hasReturn = true
+        break
+      case 'js':
+        lines.push(`${pad}${String(n.code || '').trim()}`)
+        children.forEach(c => emit(c, depth))
+        break
+      case 'shell': {
+        const cmd = String(n.command || '').replace(/\s+/g, ' ').trim()
+        lines.push(`${pad}// Shell 节点：原生 workflow 无直接 shell hook，交由子 agent 使用 bash 工具执行`)
+        lines.push(`${pad}var ${v(id)} = await agent(${js('请使用 bash 工具执行以下命令，并报告结果：\n' + cmd)});`)
+        children.forEach(c => emit(c, depth))
+        break
+      }
+      case 'condition': {
+        const expr = String(n.expr || '').trim()
+        if (!expr) { errors.push(`条件节点 ${id} 缺少表达式`); break }
+        lines.push(`${pad}if (${expr}) {`)
+        children.forEach(c => emit(c, depth + 1))
+        lines.push(`${pad}}`)
+        break
+      }
+      case 'parallel': case 'pipeline': {
+        const agentKids = children.filter(c => byId.get(c).type === 'agent')
+        const fns = agentKids.map(c => `  () => agent(${js(byId.get(c).prompt || '')})`)
+        lines.push(`${pad}var ${v(id)} = await ${n.type}([`)
+        fns.forEach((f, i) => lines.push(pad + f + (i < fns.length - 1 ? ',' : '')))
+        lines.push(`${pad}]);`)
+        agentKids.forEach(c => visited.add(c))
+        for (const c of agentKids) out.get(c).forEach(child => emit(child, depth))
+        children.filter(c => byId.get(c).type !== 'agent').forEach(c => emit(c, depth))
+        break
+      }
+    }
+  }
+
+  const roots = nodes.filter(n => indeg.get(n.id) === 0).map(n => n.id)
+  for (const root of roots) emit(root, 0)
+  // 兜底：某些图结构下可能有未被 roots 触达的节点
+  for (const n of nodes) if (!visited.has(n.id)) emit(n.id, 0)
+  if (!hasReturn) lines.push('return null;')
+
+  const script = lines.join('\n')
+  try {
+    const AF = Object.getPrototypeOf(async function () {}).constructor
+    new AF('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', script)
+  } catch (e) {
+    errors.push('生成脚本语法错误: ' + e.message)
+    return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }
+  }
+  if (errors.length) return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }
+  return { ok: true, errors: [], script, meta: buildMeta(dag, defaultName) }
+}
+
+function buildMeta(dag, defaultName) {
+  return {
+    name: String(dag.name || defaultName || '未命名工作流'),
+    description: String(dag.description || '由 Workflow Studio 可视化编排生成'),
+  }
+}
+
     const NODE_TYPES = [
       { type: 'agent', label: '智能体', hint: '启动一个子 AI 完成任务', color: '#8d6a3f' },
       { type: 'parallel', label: '并行', hint: '同时执行下面连接的智能体', color: '#5a7a5a' },

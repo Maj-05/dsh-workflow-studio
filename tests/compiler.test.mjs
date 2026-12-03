@@ -29,6 +29,7 @@ test('parallel 节点把子 agent 编进 parallel([...])', () => {
     edges: [{ from: 'p', to: 'a1' }, { from: 'p', to: 'a2' }],
   })
   assert.equal(r.ok, true)
+  assert.equal(r.script.split('agent("任务1")').length - 1, 1)
   assert.match(r.script, /await parallel\(\[/)
   assert.match(r.script, /\(\) => agent\("任务1"\)/)
 })
