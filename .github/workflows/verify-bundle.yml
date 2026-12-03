@@ -1,0 +1,29 @@
+name: Verify DSH bundle
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Run repository tests
+        run: node --test
+      - name: Pack and verify the installable bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bundle-check
+          archive=$(npm pack ./bundle --pack-destination bundle-check)
+          tar -xzf "bundle-check/$archive" -C bundle-check
+          node scripts/verify-bundle.mjs bundle-check/package
