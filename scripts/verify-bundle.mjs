@@ -70,3 +70,9 @@ await new AsyncFunction('agent', 'parallel', script)(
 )
 assert.deepEqual(calls.sort(), ['alpha', 'beta'])
 console.log('Packed panel opened and each parallel child ran exactly once.')
+
+for (const value of [false, 0, '', null]) {
+  savedFlow = { name: 'return value', nodes: [{ id: 'ret', type: 'return', value }], edges: [] }
+  const source = scriptFrom(panel())
+  assert.equal(await new AsyncFunction(source)(), value)
+}
