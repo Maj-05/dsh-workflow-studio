@@ -85,3 +85,12 @@ test('meta 包含 name 和 description', () => {
   assert.equal(r.meta.name, 'my-flow')
   assert.equal(r.meta.description, 'desc')
 })
+
+test('return 节点保留 JSON 假值，仅缺省时回退为 null', async () => {
+  const AsyncFunction = (async () => {}).constructor
+  for (const value of [false, 0, '', null, undefined]) {
+    const result = compile({ nodes: [{ id: 'ret', type: 'return', value }] })
+    assert.equal(result.ok, true)
+    assert.equal(await new AsyncFunction(result.script)(), value ?? null)
+  }
+})

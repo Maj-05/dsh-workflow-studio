@@ -95,7 +95,7 @@ function compile(dag, defaultName) {
         children.forEach(c => emit(c, depth))
         break
       case 'return':
-        lines.push(`${pad}return ${n.value ? JSON.stringify(n.value) : 'null'};`)
+        lines.push(`${pad}return ${JSON.stringify(n.value ?? null)};`)
         hasReturn = true
         break
       case 'js':
@@ -323,7 +323,7 @@ function buildMeta(dag, defaultName) {
               cur.type === 'js' && h('textarea', { value: cur.code || '', onChange: e => updateNode({ code: e.target.value }), rows: 5, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8, resize: 'vertical', fontFamily: 'monospace' } }),
               cur.type === 'shell' && h('input', { value: cur.command || '', onChange: e => updateNode({ command: e.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 }, placeholder: 'Shell 命令' }),
               (cur.type === 'phase' || cur.type === 'log') && h('input', { value: cur.label || '', onChange: e => updateNode({ label: e.target.value }), style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
-              cur.type === 'return' && h('input', { value: JSON.stringify(cur.value || {}), onChange: e => { try { updateNode({ value: JSON.parse(e.target.value) }) } catch {} }, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
+              cur.type === 'return' && h('input', { value: JSON.stringify(cur.value ?? null), onChange: e => { try { updateNode({ value: JSON.parse(e.target.value) }) } catch {} }, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', marginBottom: 8 } }),
               btn('删除此节点', delNode, { style: { color: '#c0392b' } })
             ) : h('p', { style: { fontSize: 12, color: C.muted } }, '在画布中选中一个节点以编辑'),
             h('p', { style: { ...section, marginTop: 8 } }, '生成的脚本' + (compiled.ok ? '' : '（有错误：' + compiled.errors.join('；') + '）')),

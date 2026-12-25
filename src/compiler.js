@@ -70,7 +70,7 @@ export function compile(dag, defaultName) {
         children.forEach(c => emit(c, depth))
         break
       case 'return':
-        lines.push(`${pad}return ${n.value ? JSON.stringify(n.value) : 'null'};`)
+        lines.push(`${pad}return ${JSON.stringify(n.value ?? null)};`)
         hasReturn = true
         break
       case 'js':
