@@ -15,20 +15,30 @@ const VALID = new Set(['agent', 'parallel', 'pipeline', 'phase', 'log', 'return'
 /** 编译结果：{ ok, errors, script, meta } */
 export function compile(dag, defaultName) {
   const errors = []
-  if (!dag || typeof dag !== 'object') return { ok: false, errors: ['DAG 必须是对象'], script: '', meta: null }
-  const nodes = Array.isArray(dag.nodes) ? dag.nodes : []
-  const edges = Array.isArray(dag.edges) ? dag.edges : []
+  if (!dag || typeof dag !== 'object' || Array.isArray(dag)) return { ok: false, errors: ['DAG 必须是对象'], script: '', meta: null }
+  const { nodes = [], edges = [] } = dag
+  if (!Array.isArray(nodes) || !Array.isArray(edges))
+    return { ok: false, errors: ['节点和连线必须是数组'], script: '', meta: null }
   const byId = new Map()
   for (const n of nodes) {
-    if (!n.id) errors.push('存在缺少 id 的节点')
+    if (!n || typeof n.id !== 'string' || !n.id.trim()) {
+      errors.push('节点需要非空字符串 id')
+      continue
+    }
     if (!VALID.has(n.type)) errors.push(`节点 ${n.id} 类型 ${n.type} 不支持`)
     if (byId.has(n.id)) errors.push(`节点 id 重复: ${n.id}`)
     byId.set(n.id, n)
   }
+  if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }
   const out = new Map(nodes.map(n => [n.id, []]))
   const indeg = new Map(nodes.map(n => [n.id, 0]))
   for (const e of edges) {
+    if (!e || typeof e.from !== 'string' || typeof e.to !== 'string') {
+      errors.push('连线需要起点和终点 id')
+      continue
+    }
     if (!byId.has(e.from) || !byId.has(e.to)) { errors.push(`连线引用不存在节点: ${e.from} -> ${e.to}`); continue }
+    if (out.get(e.from).includes(e.to)) { errors.push(`重复连线: ${e.from} -> ${e.to}`); continue }
     out.get(e.from).push(e.to)
     indeg.set(e.to, indeg.get(e.to) + 1)
   }
@@ -43,22 +53,45 @@ export function compile(dag, defaultName) {
   if (topo.length !== nodes.length) errors.push('存在循环连线，workflow 不支持循环依赖')
   if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }
 
+  // A node must belong to one lexical if block. Direct agent children run
+  // inside their group hook and cannot also wait on an external parent.
+  const scope = new Map()
+  for (const id of topo) {
+    const { type } = byId.get(id)
+    const block = type === 'condition' ? id : scope.get(id)
+    for (const child of out.get(id)) {
+      if (type === 'return') errors.push(`返回节点 ${id} 不能有后续连线`)
+      if (scope.has(child) && scope.get(child) !== block)
+        errors.push(`节点 ${child} 跨条件分支合流，请拆分为独立节点`)
+      scope.set(child, block)
+      if ((type === 'parallel' || type === 'pipeline') &&
+          byId.get(child).type === 'agent' && indeg.get(child) > 1)
+        errors.push(`分组智能体 ${child} 只能由 ${id} 连接，请将其他依赖移到分组前`)
+    }
+  }
+  if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName), invalidLayout: true }
+
   const js = s => JSON.stringify(String(s == null ? '' : s))
-  const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/\*\//g, '')}`]
-  const visited = new Set()
+  const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/[\r\n\u2028\u2029]/g, ' ')}`]
+  const agentCall = n => `agent(${js(n.prompt || '')}${n.schema != null ? `, { schema: ${JSON.stringify(n.schema)} }` : ''})`
+  const pending = new Map(indeg)
   let hasReturn = false
 
+  // Each incoming edge visits once. Only the last arrival emits the join.
   function emit(id, depth) {
-    if (visited.has(id)) return
-    visited.add(id)
+    const count = pending.get(id)
+    if (count > 1) {
+      pending.set(id, count - 1)
+      return
+    }
     const n = byId.get(id)
     const pad = '  '.repeat(depth)
-    const children = out.get(id).filter(c => !visited.has(c))
+    const children = out.get(id)
     const v = name => `v_${String(id).replace(/[^A-Za-z0-9_]/g, '_')}`
 
     switch (n.type) {
       case 'agent':
-        lines.push(`${pad}var ${v(id)} = await agent(${js(n.prompt || '')}${n.schema ? `, { schema: ${JSON.stringify(n.schema)} }` : ''});`)
+        lines.push(`${pad}var ${v(id)} = await ${agentCall(n)};`)
         children.forEach(c => emit(c, depth))
         break
       case 'phase':
@@ -94,11 +127,10 @@ export function compile(dag, defaultName) {
       }
       case 'parallel': case 'pipeline': {
         const agentKids = children.filter(c => byId.get(c).type === 'agent')
-        const fns = agentKids.map(c => `  () => agent(${js(byId.get(c).prompt || '')})`)
+        const fns = agentKids.map(c => `  () => ${agentCall(byId.get(c))}`)
         lines.push(`${pad}var ${v(id)} = await ${n.type}([`)
         fns.forEach((f, i) => lines.push(pad + f + (i < fns.length - 1 ? ',' : '')))
         lines.push(`${pad}]);`)
-        agentKids.forEach(c => visited.add(c))
         for (const c of agentKids) out.get(c).forEach(child => emit(child, depth))
         children.filter(c => byId.get(c).type !== 'agent').forEach(c => emit(c, depth))
         break
@@ -108,8 +140,6 @@ export function compile(dag, defaultName) {
 
   const roots = nodes.filter(n => indeg.get(n.id) === 0).map(n => n.id)
   for (const root of roots) emit(root, 0)
-  // 兜底：某些图结构下可能有未被 roots 触达的节点
-  for (const n of nodes) if (!visited.has(n.id)) emit(n.id, 0)
   if (!hasReturn) lines.push('return null;')
 
   const script = lines.join('\n')

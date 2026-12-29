@@ -94,3 +94,66 @@ test('return 节点保留 JSON 假值，仅缺省时回退为 null', async () =>
     assert.equal(await new AsyncFunction(result.script)(), value ?? null)
   }
 })
+
+const logs = (...ids) => ids.map(id => ({ id, type: 'log' }))
+const links = (...pairs) => pairs.map(([from, to]) => ({ from, to }))
+const AsyncScript = (async () => {}).constructor
+
+test('合流等待所有前驱，条件内的合流仍受条件控制', async () => {
+  const nodes = logs('a', 'b', 'c', 'd')
+  const edges = links('ac', 'bc', 'cd')
+  for (const enabled of [undefined, true, false]) {
+    const graph = enabled === undefined ? { nodes, edges } : {
+      nodes: [{ id: 'x', type: 'condition', expr: 'args.enabled' }, ...nodes],
+      edges: [...edges, ...links('xa', 'xb')],
+    }
+    const result = compile(graph)
+    assert.equal(result.ok, true)
+    const seen = []
+    await new AsyncScript('args', 'log', result.script)({ enabled }, id => seen.push(id))
+    assert.deepEqual(seen, enabled === false ? [] : ['a', 'b', 'c', 'd'])
+  }
+})
+
+for (const type of ['parallel', 'pipeline']) {
+  test(type + ' 保留 schema，组外合流只运行一次', async () => {
+    const schema = { type: 'string' }
+    const nodes = [{ id: 'p', type }, { id: 'a', type: 'agent', prompt: 'a', schema }, ...logs('b', 'c')]
+    const result = compile({ nodes, edges: links('pa', 'ac', 'bc') })
+    const seen = []
+    await new AsyncScript(type, 'agent', 'log', result.script)(
+      tasks => Promise.all(tasks.map(run => run())),
+      async (...args) => seen.push(args), id => seen.push(id))
+    assert.deepEqual(seen, [['a', { schema }], 'b', 'c'])
+    assert.match(compile({ nodes, edges: links('pa', 'ba') }).errors.join(), /分组智能体 a/)
+  })
+}
+
+test('跨条件共享节点与无效输入返回错误，不生成脚本', () => {
+  const nodes = [{ id: 'x', type: 'condition', expr: 'true' }, ...logs('a', 'b')]
+  for (const graph of [
+    { nodes, edges: links('xa', 'ba') }, { nodes: [null] }, { edges: [null] },
+    { nodes: {} }, { edges: null }, { nodes, edges: links('ab', 'ab') },
+    { nodes: [{ id: 'r', type: 'return' }, ...logs('b')], edges: links('rb') },
+  ]) {
+    const result = compile(graph)
+    assert.equal(result.ok, false)
+    assert.equal(result.script, '')
+  }
+})
+
+test('名称换行保持在注释内', () => {
+  for (const separator of ['\n', '\r', '\u2028', '\u2029']) {
+    assert.equal(compile({ name: 'sample' + separator + 'extra' }).script.split('\n')[0],
+      '// 由 Workflow Studio 生成 — sample extra')
+  }
+})
+
+test('所有发布入口与独立编译器同步', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const read = file => readFile(new URL('../' + file, import.meta.url), 'utf8')
+  const source = await read('src/compiler.js')
+  const client = await read('src/client.js')
+  assert.ok(client.includes(source.slice(source.indexOf('const VALID')).replace('export function compile', 'function compile')))
+  for (const file of ['client.js', 'bundle/client.js']) assert.equal(await read(file), client)
+})
