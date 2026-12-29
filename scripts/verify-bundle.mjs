@@ -76,3 +76,31 @@ for (const value of [false, 0, '', null]) {
   const source = scriptFrom(panel())
   assert.equal(await new AsyncFunction(source)(), value)
 }
+
+// Exercise the file input registered by the actual client, without running imports.
+function findInput(node) {
+  if (node?.props?.type === 'file') return node.props.onChange
+  for (const child of Array.isArray(node) ? node : node?.children || []) {
+    const found = findInput(child)
+    if (found) return found
+  }
+}
+let confirms = 0
+sandbox.window.confirm = () => { confirms++; return false }
+const upload = findInput(panel())
+const file = async data => upload({ target: {
+  files: [{ text: async () => JSON.stringify(data) }], isConnected: true,
+} })
+const edge = { from: 'a', to: 'b' }
+const flow = { name: 'sample', nodes: [{ id: 'a', type: 'log' }, { id: 'b', type: 'return' }], edges: [edge] }
+for (const patch of [
+  { version: 2 }, { nodes: [null] }, { nodes: Array(2).fill(flow.nodes[0]), edges: [] },
+  { edges: [edge, edge] }, { edges: [{ from: 'x', to: 'a' }] },
+  { edges: [edge, { from: 'b', to: 'a' }] },
+]) {
+  await file({ ...flow, ...patch })
+  assert.equal(confirms, 0)
+}
+await file(flow)
+await file({ version: 1, ...flow })
+assert.equal(confirms, 2)

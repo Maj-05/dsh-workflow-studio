@@ -16,20 +16,20 @@ DAG 编辑器(Client)  →  compiler.js  →  原生 workflow 脚本  →  workf
 
 ## 功能
 
-- `shell.overlay` 里的「⚡ 工作流」浮层编辑器
-- 6 种节点：Agent / Parallel / Pipeline / Phase / Log / Return
+- 侧边栏「工作流」面板
+- 9 种节点：Agent / Parallel / Pipeline / Phase / Log / Return / Condition / JS / Shell
 - 点击连线构建 DAG，实时预览生成的脚本
 - 编译器检测环、校验语法、生成 meta
 - 一键复制脚本，交给助手调用原生 `workflow` 工具运行
 
 ## 安装
 
-`bundle/` 是标准 DSH bundle。通过 **插件 → 添加插件** 选择 `bundle/` 目录安装，然后重启 DSH。安装后界面任意处会出现「⚡ 工作流」按钮。
+`bundle/` 是标准 DSH bundle。通过 **插件 → 添加插件** 选择 `bundle/` 目录安装，然后重启 DSH。安装后从侧边栏打开「工作流」。
 
 ## 开发
 
 ```bash
-node --test tests/        # 编译器单测（6 项）
+node --test tests/        # 编译器单测
 node --check src/client.js
 ```
 
@@ -37,7 +37,8 @@ node --check src/client.js
 
 ## 边界
 
-- v1 工作流定义存在编辑器内存，未做持久化数据库
+- 编辑后自动保存到当前浏览器同源 localStorage（ws.flow，明文）。编译出错时暂停保存，关闭前请修正。存储损坏时保留原数据，可确认导入有效文件恢复。
+- 导出 JSON 使用 version 1，兼容原来无版本的 name、nodes、edges 文件。导入会要求确认替换，请先导出备份。仅导入可信来源，运行前检查脚本和命令。
 - 循环依赖会被编译器拒绝
 - 子 agent 能力遵循 DSH 现有工具策略，不绕过权限
 
