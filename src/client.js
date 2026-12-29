@@ -205,24 +205,79 @@ function buildMeta(dag, defaultName) {
       )
     }
 
+    // Unversioned files came from the original editor. Never guess a future format.
+    function readFlow(raw, editing = false) {
+      const d = JSON.parse(raw)
+      if (!d || typeof d.name !== 'string' || /[\r\n\u2028\u2029]/.test(d.name) ||
+          !Array.isArray(d.nodes) || !Array.isArray(d.edges)) throw Error('工作流格式错误')
+      if ('version' in d && d.version !== 1) throw Error('不支持的工作流版本')
+      for (const n of d.nodes) {
+        if (!n || typeof n.id !== 'string' || !n.id.trim() || !VALID.has(n.type))
+          throw Error('节点编号或类型错误')
+        for (const key of ['prompt', 'label', 'expr', 'code', 'command']) {
+          if (key in n && typeof n[key] !== 'string') throw Error('节点字段格式错误')
+        }
+      }
+      const seen = new Set()
+      for (const edge of d.edges) {
+        if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string')
+          throw Error('连线格式错误')
+        const key = JSON.stringify([edge.from, edge.to])
+        if (seen.has(key)) throw Error('重复连线')
+        seen.add(key)
+      }
+      const result = compile(d, settings.defaultName)
+      if (!result.ok && !(editing && result.script)) throw Error(result.errors[0])
+      return d
+    }
+
+    function openDraft() {
+      let raw
+      try {
+        raw = localStorage.getItem(LS.flow)
+        return { raw, flow: raw === null ? null : readFlow(raw, true) }
+      } catch {
+        return { blocked: true, raw }
+      }
+    }
+
     function StudioPage() {
-      const savedFlow = lsGet(LS.flow, null)
+      const [draft] = React.useState(openDraft)
+      const savedFlow = draft.flow
       const [name, setName] = React.useState(savedFlow ? savedFlow.name : settings.defaultName)
-      const [nodes, setNodes] = React.useState(savedFlow && Array.isArray(savedFlow.nodes) && savedFlow.nodes.length
-        ? savedFlow.nodes
-        : [
-            { id: 'a1', type: 'agent', prompt: '请审查这个项目的代码，指出潜在问题。' },
-            { id: 'ret', type: 'return', value: { 完成: true } },
-          ])
-      const [edges, setEdges] = React.useState(savedFlow && Array.isArray(savedFlow.edges) ? savedFlow.edges : [{ from: 'a1', to: 'ret' }])
-      const [selected, setSelected] = React.useState('a1')
+      const [nodes, setNodes] = React.useState(savedFlow ? savedFlow.nodes : [
+        { id: 'a1', type: 'agent', prompt: '请审查这个项目的代码，指出潜在问题。' },
+        { id: 'ret', type: 'return', value: { 完成: true } },
+      ])
+      const [edges, setEdges] = React.useState(savedFlow ? savedFlow.edges : [{ from: 'a1', to: 'ret' }])
+      const [selected, setSelected] = React.useState(nodes[0]?.id ?? null)
       const [notice, setNotice] = React.useState('')
+      const [warning, setWarning] = React.useState(draft.blocked ? '无法读取草稿，已暂停自动保存。请导出备份或导入有效文件恢复。' : '')
+      const last = React.useRef(draft.blocked ? undefined : draft.raw)
+      const initial = React.useRef({ name, nodes, edges })
       const [history, setHistory] = React.useState(() => lsGet(LS.history, []))
       const [showHistory, setShowHistory] = React.useState(false)
       const linkFrom = React.useRef(null)
 
-      // 自动保存工作流（名称/节点/连线变化即写入本地）
-      React.useEffect(() => { lsSet(LS.flow, { name, nodes, edges }) }, [name, nodes, edges])
+      const compiled = React.useMemo(() => compile({ name, nodes, edges }, settings.defaultName), [name, nodes, edges])
+      const flow = { version: 1, name, nodes, edges }
+      React.useEffect(() => {
+        if (last.current === undefined) return
+        if (!compiled.ok) return setWarning('工作流有错误，已暂停自动保存')
+        if (initial.current && initial.current.name === name &&
+            initial.current.nodes === nodes && initial.current.edges === edges) return
+        initial.current = null
+        try {
+          if (localStorage.getItem(LS.flow) !== last.current)
+            return setWarning('本地草稿已更改，请先导出当前工作流再重新打开')
+          const raw = JSON.stringify(flow)
+          localStorage.setItem(LS.flow, raw)
+          last.current = raw
+          setWarning('')
+        } catch {
+          setWarning('自动保存失败，请导出备份')
+        }
+      }, [name, nodes, edges])
 
       const addNode = type => {
         const id = type + '_' + Date.now().toString(36).slice(-4)
@@ -240,8 +295,6 @@ function buildMeta(dag, defaultName) {
       const updateNode = patch => setNodes(prev => prev.map(n => n.id === selected ? { ...n, ...patch } : n))
       const delNode = () => { setNodes(p => p.filter(n => n.id !== selected)); setEdges(e => e.filter(x => x.from !== selected && x.to !== selected)); setSelected(null) }
       const doLink = to => { const from = linkFrom.current; linkFrom.current = null; if (from && from !== to) setEdges(e => [...e, { from, to: to }]) }
-      const compiled = React.useMemo(() => compile({ name, nodes, edges }, settings.defaultName), [name, nodes, edges])
-
       const copyScript = () => {
         if (!compiled.ok) return
         if (navigator.clipboard) navigator.clipboard.writeText(compiled.script)
@@ -256,12 +309,30 @@ function buildMeta(dag, defaultName) {
       }
       const clearHistory = () => { lsSet(LS.history, []); setHistory([]); setNotice('运行历史已清空') }
       const exportDag = () => {
-        const blob = new Blob([JSON.stringify({ name, nodes, edges }, null, 2)], { type: 'application/json' })
+        const blob = new Blob([JSON.stringify(flow, null, 2)], { type: 'application/json' })
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'workflow.json'; a.click(); URL.revokeObjectURL(a.href)
       }
-      const importDag = e => {
-        const file = e.target.files && e.target.files[0]; if (!file) return
-        file.text().then(txt => { try { const d = JSON.parse(txt); setName(d.name || '导入的工作流'); setNodes(d.nodes || []); setEdges(d.edges || []); setSelected(null); setNotice('工作流已导入') } catch (err) { setNotice('导入失败：' + err.message) } })
+      const importDag = async e => {
+        const input = e.target
+        const file = input.files?.[0]
+        if (!file) return
+        input.value = ''
+        try {
+          const d = readFlow(await file.text())
+          if (!input.isConnected) return
+          const recover = last.current === undefined
+          const message = recover ? '恢复将替换原本地草稿和当前画布。' : '导入将替换当前画布和本地草稿。'
+          if (!window.confirm(message + '仅导入可信文件，继续吗？')) return
+          if (recover) last.current = draft.raw
+          linkFrom.current = null
+          setName(d.name)
+          setNodes(d.nodes)
+          setEdges(d.edges)
+          setSelected(null)
+          setNotice('工作流已导入')
+        } catch (err) {
+          setNotice('导入失败：' + err.message)
+        }
       }
 
       const cur = nodes.find(n => n.id === selected)
@@ -281,6 +352,7 @@ function buildMeta(dag, defaultName) {
             btn('运行历史 (' + history.length + ')', () => setShowHistory(v => !v))
           )
         ),
+        warning && h('div', { role: 'alert' }, warning),
         settings.showHelp && h('div', { style: { padding: '10px 14px', border: '1px solid ' + C.border, borderRadius: 8, background: C.layer1, fontSize: 13, color: C.muted, marginBottom: 14 } },
           '用法：① 左侧添加节点 ② 点节点的「连线」再点目标节点建立连接 ③ 右侧编辑节点内容 ④ 点「复制脚本」或「复制调用参数」，交给助手调用 workflow 工具运行。'
         ),
