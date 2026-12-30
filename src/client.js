@@ -273,14 +273,21 @@ function buildMeta(dag, defaultName) {
 
     function StudioPage() {
       const [draft] = React.useState(openDraft)
-      const savedFlow = draft.flow
-      const [name, setName] = React.useState(savedFlow ? savedFlow.name : settings.defaultName)
-      const [nodes, setNodes] = React.useState(savedFlow ? savedFlow.nodes : [
-        { id: 'a1', type: 'agent', prompt: '请审查这个项目的代码，指出潜在问题。' },
-        { id: 'ret', type: 'return', value: { 完成: true } },
-      ])
-      const [edges, setEdges] = React.useState(savedFlow ? savedFlow.edges : [{ from: 'a1', to: 'ret' }])
-      const [selected, setSelected] = React.useState(nodes[0]?.id ?? null)
+      // Only the present graph is serialized. Snapshots share unchanged nodes.
+      const [edits, setEdits] = React.useState(() => {
+        const { name, nodes, edges } = draft.flow || {
+          name: settings.defaultName,
+          nodes: [
+            { id: 'a1', type: 'agent', prompt: '请审查这个项目的代码，指出潜在问题。' },
+            { id: 'ret', type: 'return', value: { 完成: true } },
+          ],
+          edges: [{ from: 'a1', to: 'ret' }],
+        }
+        return { past: [], present: { name, nodes, edges, selected: nodes[0]?.id ?? null }, future: [] }
+      })
+      const { past, present, future } = edits
+      const { name, nodes, edges, selected } = present
+      const field = React.useRef(null)
       const [notice, setNotice] = React.useState('')
       const [warning, setWarning] = React.useState(draft.blocked ? '无法读取草稿，已暂停自动保存。请导出备份或导入有效文件恢复。' : '')
       const last = React.useRef(draft.blocked ? undefined : draft.raw)
@@ -295,7 +302,7 @@ function buildMeta(dag, defaultName) {
         if (last.current === undefined) return
         if (!compiled.ok) return setWarning('工作流有错误，已暂停自动保存')
         if (initial.current && initial.current.name === name &&
-            initial.current.nodes === nodes && initial.current.edges === edges) return
+            initial.current.nodes === nodes && initial.current.edges === edges) return setWarning('')
         initial.current = null
         try {
           if (localStorage.getItem(LS.flow) !== last.current)
@@ -309,8 +316,46 @@ function buildMeta(dag, defaultName) {
         }
       }, [name, nodes, edges])
 
+      const edit = (patch, key = null) => {
+        const merge = key !== null && field.current === key
+        field.current = key
+        linkFrom.current = null
+        setNotice('')
+        setEdits({
+          past: merge ? past : [...past.slice(-49), present],
+          present: { ...present, ...patch },
+          future: [],
+        })
+      }
+      const travel = redo => {
+        const source = redo ? future : past
+        if (!source.length) return
+        field.current = null
+        linkFrom.current = null
+        setNotice('')
+        setEdits({
+          past: redo ? [...past, present] : past.slice(0, -1),
+          present: source[source.length - 1],
+          future: redo ? future.slice(0, -1) : [...future, present],
+        })
+      }
+      const shortcut = e => {
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.altKey ||
+            !(e.ctrlKey || e.metaKey) || e.target.isContentEditable ||
+            e.target.closest('input, textarea, select, [role="textbox"]')) return
+        const key = e.key.toLowerCase()
+        if (key !== 'z' && key !== 'y') return
+        const redo = key === 'y' || e.shiftKey
+        if (!(redo ? future : past).length) return
+        e.preventDefault()
+        e.stopPropagation()
+        travel(redo)
+      }
+
       const addNode = type => {
-        const id = type + '_' + Date.now().toString(36).slice(-4)
+        const base = type + '_' + Date.now().toString(36).slice(-4)
+        let id = base
+        for (let suffix = 1; nodes.some(n => n.id === id); suffix++) id = base + '_' + suffix
         const defaults = {
           agent: { prompt: '描述这个智能体要做什么…' },
           condition: { expr: 'args.enable === true' },
@@ -319,12 +364,22 @@ function buildMeta(dag, defaultName) {
           return: { value: {} },
         }
         const extra = defaults[type] || { label: NODE_TYPES.find(t => t.type === type).label }
-        setNodes(prev => [...prev, { id, type, ...extra }])
-        setSelected(id)
+        edit({ nodes: [...nodes, { id, type, ...extra }], selected: id })
       }
-      const updateNode = patch => setNodes(prev => prev.map(n => n.id === selected ? { ...n, ...patch } : n))
-      const delNode = () => { setNodes(p => p.filter(n => n.id !== selected)); setEdges(e => e.filter(x => x.from !== selected && x.to !== selected)); setSelected(null) }
-      const doLink = to => { const from = linkFrom.current; linkFrom.current = null; if (from && from !== to) setEdges(e => [...e, { from, to: to }]) }
+      const updateNode = patch => edit({
+        nodes: nodes.map(n => n.id === selected ? { ...n, ...patch } : n),
+      }, 'node:' + selected)
+      const delNode = () => edit({
+        nodes: nodes.filter(n => n.id !== selected),
+        edges: edges.filter(e => e.from !== selected && e.to !== selected),
+        selected: null,
+      })
+      const doLink = to => {
+        const from = linkFrom.current
+        linkFrom.current = null
+        setNotice('')
+        if (from && from !== to) edit({ edges: [...edges, { from, to }] })
+      }
       const copyScript = () => {
         if (!compiled.ok) return
         if (navigator.clipboard) navigator.clipboard.writeText(compiled.script)
@@ -352,13 +407,11 @@ function buildMeta(dag, defaultName) {
           if (!input.isConnected) return
           const recover = last.current === undefined
           const message = recover ? '恢复将替换原本地草稿和当前画布。' : '导入将替换当前画布和本地草稿。'
-          if (!window.confirm(message + '仅导入可信文件，继续吗？')) return
+          if (!window.confirm(message + '导入后清空撤销记录。仅导入可信文件，继续吗？')) return
           if (recover) last.current = draft.raw
           linkFrom.current = null
-          setName(d.name)
-          setNodes(d.nodes)
-          setEdges(d.edges)
-          setSelected(null)
+          field.current = null
+          setEdits({ past: [], present: { name: d.name, nodes: d.nodes, edges: d.edges, selected: null }, future: [] })
           setNotice('工作流已导入')
         } catch (err) {
           setNotice('导入失败：' + err.message)
@@ -369,16 +422,19 @@ function buildMeta(dag, defaultName) {
       const inputStyle = { padding: '6px 8px', border: '1px solid ' + C.border, borderRadius: 6, background: C.layer2, color: C.fg, fontSize: 13 }
       const section = { fontSize: 12, color: C.muted, margin: '0 0 8px' }
 
-      return h('div', { style: { padding: '20px 24px 32px', display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box', overflow: 'hidden', fontSize: 14, color: C.fg } },
+      return h('div', { tabIndex: 0, onKeyDown: shortcut, onBlur: () => { field.current = null },
+        style: { padding: '20px 24px 32px', display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box', overflow: 'hidden', fontSize: 14, color: C.fg } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 16, flexWrap: 'wrap' } },
           h('div', null,
             h('h2', { style: { margin: 0, fontSize: 20, fontWeight: 600 } }, '工作流编排器'),
             h('p', { style: { margin: '6px 0 0', fontSize: 13, color: C.muted } }, '把节点连成工作流，编译成 DSH 原生脚本运行')
           ),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-            h('input', { value: name, onChange: e => setName(e.target.value), style: inputStyle, placeholder: '工作流名称' }),
+            h('input', { value: name, onChange: e => edit({ name: e.target.value }, 'name'), style: inputStyle, placeholder: '工作流名称' }),
             h('label', { style: { ...inputStyle, cursor: 'pointer', display: 'inline-flex', alignItems: 'center' } }, '导入', h('input', { type: 'file', accept: '.json', hidden: true, onChange: importDag })),
             btn('导出', exportDag),
+            btn('撤销', () => travel(false), { disabled: !past.length }),
+            btn('重做', () => travel(true), { disabled: !future.length }),
             btn('运行历史 (' + history.length + ')', () => setShowHistory(v => !v))
           )
         ),
@@ -400,7 +456,7 @@ function buildMeta(dag, defaultName) {
             h('p', { style: section }, '工作流画布 · 共 ' + nodes.length + ' 个节点 · ' + edges.length + ' 条连线'),
             nodes.map(n => h('div', {
               key: n.id,
-              onClick: () => { if (linkFrom.current) doLink(n.id); else setSelected(n.id) },
+              onClick: () => { if (linkFrom.current) doLink(n.id); else setEdits({ ...edits, present: { ...present, selected: n.id } }) },
               style: { padding: 12, marginBottom: 10, border: '1px solid ' + (selected === n.id ? C.brand : C.border), borderLeft: '3px solid ' + (NODE_TYPES.find(t => t.type === n.type)?.color || '#888'), borderRadius: 8, background: C.layer1, cursor: 'pointer' },
             },
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
