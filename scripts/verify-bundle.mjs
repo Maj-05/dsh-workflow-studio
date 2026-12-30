@@ -104,3 +104,53 @@ for (const patch of [
 await file(flow)
 await file({ version: 1, ...flow })
 assert.equal(confirms, 2)
+
+// Re-render the packaged panel with persistent hooks. Keep effects disabled
+// so these synthetic edits cannot touch browser storage.
+const slots = []
+let cursor
+React.useState = initial => {
+  const i = cursor++
+  if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
+  return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
+}
+React.useRef = current => React.useState({ current })[0]
+function render() {
+  cursor = 0
+  return panel()
+}
+function findButton(node, label) {
+  if (node?.tag === 'button' && node.children[0] === label) return node.props
+  for (const child of Array.isArray(node) ? node : node?.children || []) {
+    const match = findButton(child, label)
+    if (match) return match
+  }
+}
+const button = label => findButton(render(), label)
+function click(label) {
+  const action = button(label)
+  assert.ok(action && !action.disabled, label)
+  action.onClick()
+}
+savedFlow = flow
+assert.ok(button('撤销').disabled)
+click('删除此节点')
+assert.doesNotMatch(scriptFrom(render()), /log\("a"\)/)
+click('撤销')
+assert.match(scriptFrom(render()), /log\("a"\)/)
+click('重做')
+click('撤销')
+click('删除此节点')
+assert.ok(button('重做').disabled)
+await findInput(render())({ target: { files: [{ text: async () => JSON.stringify(flow) }], isConnected: true } })
+assert.ok(!button('撤销').disabled)
+sandbox.window.confirm = () => true
+await findInput(render())({ target: { files: [{ text: async () => JSON.stringify(flow) }], isConnected: true } })
+assert.ok(button('撤销').disabled && button('重做').disabled)
+for (let i = 0; i < 26; i++) {
+  click('日志')
+  click('删除此节点')
+}
+for (let i = 0; i < 50; i++) click('撤销')
+assert.ok(button('撤销').disabled)
+console.log('Panel undo, redo, import boundary and 50-step limit passed.')
