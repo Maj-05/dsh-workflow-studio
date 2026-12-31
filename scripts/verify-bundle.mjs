@@ -154,3 +154,17 @@ for (let i = 0; i < 26; i++) {
 for (let i = 0; i < 50; i++) click('撤销')
 assert.ok(button('撤销').disabled)
 console.log('Panel undo, redo, import boundary and 50-step limit passed.')
+
+// A legacy draft with a Return edge stays editable. Selecting the diagnostic
+// must leave the graph and the empty undo stack intact.
+slots.length = 0
+savedFlow = { ...flow, edges: [{ from: 'b', to: 'a' }] }
+click('选中 b · return')
+assert.ok(button('撤销').disabled)
+assert.ok(button('复制脚本').disabled)
+click('删除此节点')
+assert.match(scriptFrom(render()), /log\("a"\)/)
+assert.ok(!button('复制脚本').disabled)
+click('撤销')
+assert.ok(button('选中 b · return'))
+console.log('Diagnostic selection and undo passed.')

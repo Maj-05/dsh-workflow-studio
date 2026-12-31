@@ -1,6 +1,6 @@
 {
   "name": "dsh-workflow-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "DeepSeek Harness 可视化 Agent 工作流编排器：侧边栏面板中用节点连线构建 DAG，编译成 DSH 原生 workflow 脚本执行。支持 9 种节点、本地自动保存、运行历史、中文界面与设置页。",
   "type": "module",
   "main": "index.js",

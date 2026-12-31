@@ -157,3 +157,26 @@ test('所有发布入口与独立编译器同步', async () => {
   assert.ok(client.includes(source.slice(source.indexOf('const VALID')).replace('export function compile', 'function compile')))
   for (const file of ['client.js', 'bundle/client.js']) assert.equal(await read(file), client)
 })
+
+test('循环诊断只定位真实环路，不包含下游节点', () => {
+  const cyclic = compile({ nodes: logs('d', 'a', 'b', 'c'), edges: links('cd', 'ab', 'bc', 'ca') })
+  const [issue] = cyclic.diagnostics
+  assert.deepEqual(issue.targets.map(n => n.id).sort(), ['a', 'b', 'c'])
+  assert.deepEqual(issue.edges, links('ca', 'ab', 'bc'))
+  assert.deepEqual(cyclic.errors, [issue.message])
+  const self = compile({ nodes: logs('a'), edges: links('aa') })
+  assert.deepEqual(self.diagnostics[0].edges, links('aa'))
+})
+
+test('条件缺失和 Return 出边可定位，脚本语法错误不猜测节点', () => {
+  const cond = { id: 'c', type: 'condition' }
+  const ret = { id: 'r', type: 'return' }
+  assert.deepEqual(compile({ nodes: [cond] }).diagnostics[0].targets, [cond])
+  const [issue] = compile({ nodes: [ret, cond], edges: links('rc') }).diagnostics
+  assert.deepEqual(issue.targets, [ret])
+  assert.deepEqual(issue.edges, links('rc'))
+  const syntax = compile({ nodes: [{ ...cond, expr: '(' }] })
+  assert.deepEqual(syntax.diagnostics[0].targets, [])
+  assert.deepEqual(compile({ nodes: [ret] }).diagnostics, [])
+  assert.deepEqual(compile(null).diagnostics[0].targets, [])
+})
