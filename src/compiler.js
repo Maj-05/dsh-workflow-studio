@@ -12,34 +12,49 @@
 
 const VALID = new Set(['agent', 'parallel', 'pipeline', 'phase', 'log', 'return', 'condition', 'js', 'shell'])
 
-/** 编译结果：{ ok, errors, script, meta } */
+/** 编译结果：{ ok, errors, diagnostics, script, meta } */
 export function compile(dag, defaultName) {
   const errors = []
-  if (!dag || typeof dag !== 'object' || Array.isArray(dag)) return { ok: false, errors: ['DAG 必须是对象'], script: '', meta: null }
+  const diagnostics = []
+  const byId = new Map()
+  function report(message, ids = [], edges = []) {
+    errors.push(message)
+    diagnostics.push({
+      message,
+      targets: [...new Set(ids)].map(id => ({ id, type: byId.get(id).type })),
+      edges: edges.map(({ from, to }) => ({ from, to })),
+    })
+  }
+  function invalid(message) {
+    report(message)
+    return { ok: false, errors, diagnostics, script: '', meta: null }
+  }
+  if (!dag || typeof dag !== 'object' || Array.isArray(dag)) return invalid('DAG 必须是对象')
   const { nodes = [], edges = [] } = dag
   if (!Array.isArray(nodes) || !Array.isArray(edges))
-    return { ok: false, errors: ['节点和连线必须是数组'], script: '', meta: null }
-  const byId = new Map()
+    return invalid('节点和连线必须是数组')
   for (const n of nodes) {
     if (!n || typeof n.id !== 'string' || !n.id.trim()) {
-      errors.push('节点需要非空字符串 id')
+      report('节点需要非空字符串 id')
       continue
     }
-    if (!VALID.has(n.type)) errors.push(`节点 ${n.id} 类型 ${n.type} 不支持`)
-    if (byId.has(n.id)) errors.push(`节点 id 重复: ${n.id}`)
+    if (!VALID.has(n.type)) report(`节点 ${n.id} 类型 ${n.type} 不支持`)
+    if (byId.has(n.id)) report(`节点 id 重复: ${n.id}`)
     byId.set(n.id, n)
   }
-  if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }
+  if (errors.length) return { ok: false, errors, diagnostics, script: '', meta: buildMeta(dag, defaultName) }
   const out = new Map(nodes.map(n => [n.id, []]))
+  const incoming = new Map(nodes.map(n => [n.id, []]))
   const indeg = new Map(nodes.map(n => [n.id, 0]))
   for (const e of edges) {
     if (!e || typeof e.from !== 'string' || typeof e.to !== 'string') {
-      errors.push('连线需要起点和终点 id')
+      report('连线需要起点和终点 id')
       continue
     }
-    if (!byId.has(e.from) || !byId.has(e.to)) { errors.push(`连线引用不存在节点: ${e.from} -> ${e.to}`); continue }
-    if (out.get(e.from).includes(e.to)) { errors.push(`重复连线: ${e.from} -> ${e.to}`); continue }
+    if (!byId.has(e.from) || !byId.has(e.to)) { report(`连线引用不存在节点: ${e.from} -> ${e.to}`, [], [e]); continue }
+    if (out.get(e.from).includes(e.to)) { report(`重复连线: ${e.from} -> ${e.to}`, [e.from, e.to], [e]); continue }
     out.get(e.from).push(e.to)
+    incoming.get(e.to).push(e)
     indeg.set(e.to, indeg.get(e.to) + 1)
   }
   // 环检测
@@ -50,8 +65,22 @@ export function compile(dag, defaultName) {
     const id = q.shift(); topo.push(id)
     for (const to of out.get(id)) { deg.set(to, deg.get(to) - 1); if (deg.get(to) === 0) q.push(to) }
   }
-  if (topo.length !== nodes.length) errors.push('存在循环连线，workflow 不支持循环依赖')
-  if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName) }
+  if (topo.length !== nodes.length) {
+    // Kahn's remainder includes downstream nodes. Follow residual parents
+    // until one repeats, then reverse only the closed segment.
+    let id = nodes.find(n => deg.get(n.id) > 0).id
+    const seen = new Map()
+    const path = []
+    while (!seen.has(id)) {
+      seen.set(id, path.length)
+      const edge = incoming.get(id).find(e => deg.get(e.from) > 0)
+      path.push(edge)
+      id = edge.from
+    }
+    const cycle = path.slice(seen.get(id)).reverse()
+    report('存在循环连线，workflow 不支持循环依赖', cycle.map(e => e.from), cycle)
+  }
+  if (errors.length) return { ok: false, errors, diagnostics, script: '', meta: buildMeta(dag, defaultName) }
 
   // A node must belong to one lexical if block. Direct agent children run
   // inside their group hook and cannot also wait on an external parent.
@@ -60,16 +89,16 @@ export function compile(dag, defaultName) {
     const { type } = byId.get(id)
     const block = type === 'condition' ? id : scope.get(id)
     for (const child of out.get(id)) {
-      if (type === 'return') errors.push(`返回节点 ${id} 不能有后续连线`)
+      if (type === 'return') report(`返回节点 ${id} 不能有后续连线`, [id], [{ from: id, to: child }])
       if (scope.has(child) && scope.get(child) !== block)
-        errors.push(`节点 ${child} 跨条件分支合流，请拆分为独立节点`)
+        report(`节点 ${child} 跨条件分支合流，请拆分为独立节点`, [child], incoming.get(child))
       scope.set(child, block)
       if ((type === 'parallel' || type === 'pipeline') &&
           byId.get(child).type === 'agent' && indeg.get(child) > 1)
-        errors.push(`分组智能体 ${child} 只能由 ${id} 连接，请将其他依赖移到分组前`)
+        report(`分组智能体 ${child} 只能由 ${id} 连接，请将其他依赖移到分组前`, [child], incoming.get(child))
     }
   }
-  if (errors.length) return { ok: false, errors, script: '', meta: buildMeta(dag, defaultName), invalidLayout: true }
+  if (errors.length) return { ok: false, errors, diagnostics, script: '', meta: buildMeta(dag, defaultName), invalidLayout: true }
 
   const js = s => JSON.stringify(String(s == null ? '' : s))
   const lines = [`// 由 Workflow Studio 生成 — ${String(dag.name || defaultName || '未命名').replace(/[\r\n\u2028\u2029]/g, ' ')}`]
@@ -119,7 +148,7 @@ export function compile(dag, defaultName) {
       }
       case 'condition': {
         const expr = String(n.expr || '').trim()
-        if (!expr) { errors.push(`条件节点 ${id} 缺少表达式`); break }
+        if (!expr) { report(`条件节点 ${id} 缺少表达式`, [id]); break }
         lines.push(`${pad}if (${expr}) {`)
         children.forEach(c => emit(c, depth + 1))
         lines.push(`${pad}}`)
@@ -147,11 +176,11 @@ export function compile(dag, defaultName) {
     const AF = Object.getPrototypeOf(async function () {}).constructor
     new AF('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', script)
   } catch (e) {
-    errors.push('生成脚本语法错误: ' + e.message)
-    return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }
+    report('生成脚本语法错误: ' + e.message)
+    return { ok: false, errors, diagnostics, script, meta: buildMeta(dag, defaultName) }
   }
-  if (errors.length) return { ok: false, errors, script, meta: buildMeta(dag, defaultName) }
-  return { ok: true, errors: [], script, meta: buildMeta(dag, defaultName) }
+  if (errors.length) return { ok: false, errors, diagnostics, script, meta: buildMeta(dag, defaultName) }
+  return { ok: true, errors, diagnostics, script, meta: buildMeta(dag, defaultName) }
 }
 
 function buildMeta(dag, defaultName) {
